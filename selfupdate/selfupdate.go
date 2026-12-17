@@ -112,10 +112,21 @@ func cleanStaged(p Paths) {
 	_ = os.Remove(p.Sum)
 }
 
-// CompareVersions 比较两个版本号，返回 -1/0/1（a<b / a==b / a>b）。
+// version 是本修改版可发布的版本号：三段数字基底，可选 -huocai.N 修订号。
+type version struct {
+	core    [3]int
+	fork    int
+	hasFork bool
+}
+
+// CompareVersions 比较两个版本号，返回 -1/0/1（a< b / a==b / a>b）。
 // ok=false 表示至少一边不是可比较的版本号（例如本地开发构建的 "dev" 或
 // git describe 产出的 "0.3.7-2-gabc1234-dirty"），此时调用方应禁用一键更新，
 // 否则会把开发中的构建"升级"成正式版、覆盖掉未提交的改动。
+//
+// 自有发行版允许 v0.3.20-huocai.N：先比较数字基底，同一基底下纯数字版本
+// 视为基础版，-huocai.N 是维护者的补丁修订，因此比基础版新；修订号按数字
+// 比较。其它任意后缀仍视为开发构建，避免误覆盖未提交的构建。
 func CompareVersions(a, b string) (int, bool) {
 	av, aok := parseVersion(a)
 	bv, bok := parseVersion(b)
@@ -123,40 +134,80 @@ func CompareVersions(a, b string) (int, bool) {
 		return 0, false
 	}
 	for i := range 3 {
-		if av[i] != bv[i] {
-			if av[i] < bv[i] {
+		if av.core[i] != bv.core[i] {
+			if av.core[i] < bv.core[i] {
 				return -1, true
 			}
 			return 1, true
 		}
 	}
+	if av.hasFork != bv.hasFork {
+		if av.hasFork {
+			return 1, true
+		}
+		return -1, true
+	}
+	if av.hasFork && av.fork != bv.fork {
+		if av.fork < bv.fork {
+			return -1, true
+		}
+		return 1, true
+	}
 	return 0, true
 }
 
-// parseVersion 解析 "v0.3.7" / "0.3.7" 形式的版本号为 [3]int。
-//
-// 只接受纯净的三段式：build.sh 在非 tag 构建时用 git describe 产出
-// "0.3.7-2-gabc1234" 这类带后缀的版本，它们必须被判为不可比较，而不是被当成
-// 0.3.7 —— 否则开发构建会被误判为"已是最新"或被正式版覆盖。
-func parseVersion(s string) ([3]int, bool) {
+// parseVersion 解析 "v0.3.7"、"0.3.7-huocai.2" 形式的版本号。
+func parseVersion(s string) (version, bool) {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "v")
 	if s == "" {
-		return [3]int{}, false
+		return version{}, false
 	}
-	parts := strings.Split(s, ".")
-	if len(parts) != 3 {
-		return [3]int{}, false
-	}
-	var out [3]int
-	for i, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return [3]int{}, false
+
+	coreStr := s
+	var out version
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		coreStr = s[:idx]
+		tag, numStr, ok := strings.Cut(s[idx+1:], ".")
+		if !ok || tag != "huocai" || strings.Contains(numStr, ".") {
+			return version{}, false
 		}
-		out[i] = n
+		n, ok := parseNonNegativeInt(numStr)
+		if !ok {
+			return version{}, false
+		}
+		out.fork = n
+		out.hasFork = true
+	}
+
+	parts := strings.Split(coreStr, ".")
+	if len(parts) != 3 {
+		return version{}, false
+	}
+	for i, p := range parts {
+		n, ok := parseNonNegativeInt(p)
+		if !ok {
+			return version{}, false
+		}
+		out.core[i] = n
 	}
 	return out, true
+}
+
+func parseNonNegativeInt(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // InDocker 报告进程是否跑在容器里。Docker 下换装写的是容器可写层，

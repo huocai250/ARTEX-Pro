@@ -84,10 +84,25 @@ func TestCompareVersions(t *testing.T) {
 		{"0.3.7", "v0.3.7", 0, true},
 		{"0.9.0", "0.10.0", -1, true}, // 按数字比而不是字典序
 		{"1.0.0", "0.99.99", 1, true},
+		// 自有发行版带 -huocai.N 修订号，安装器和应用内更新都必须认可。
+		{"0.3.20-huocai.1", "v0.3.20-huocai.2", -1, true},
+		{"v0.3.20-huocai.2", "0.3.20-huocai.1", 1, true},
+		{"0.3.20-huocai.2", "0.3.20-huocai.2", 0, true},
+		{"0.3.20-huocai.2", "0.3.20-huocai.10", -1, true}, // 修订号也按数字比较
+		{"0.3.20", "0.3.20-huocai.1", -1, true},
+		{"0.3.20-huocai.9", "0.3.20", 1, true},
+		{"0.3.20-huocai.9", "0.3.21", -1, true}, // 更高的版本基底优先
+		{"0.3.20-huocai.9", "0.3.21-huocai.1", -1, true},
 		// 开发构建必须判为不可比较，否则会被正式版覆盖掉未提交的改动。
 		{"dev", "0.3.8", 0, false},
 		{"0.3.7-2-gabc1234", "0.3.8", 0, false},
 		{"0.3.7-dirty", "0.3.8", 0, false},
+		{"0.3.20-huocai.2-dirty", "0.3.20-huocai.3", 0, false},
+		{"0.3.20-huocai", "0.3.20-huocai.1", 0, false},
+		{"0.3.20-huocai.", "0.3.20-huocai.1", 0, false},
+		{"0.3.20-huocai.-1", "0.3.20-huocai.1", 0, false},
+		{"0.3.20-huocai.+1", "0.3.20-huocai.1", 0, false},
+		{"0.3.20-other.1", "0.3.20-huocai.1", 0, false},
 		{"0.3", "0.3.8", 0, false},
 		{"", "0.3.8", 0, false},
 	}
@@ -100,6 +115,16 @@ func TestCompareVersions(t *testing.T) {
 		if ok && got != c.want {
 			t.Errorf("CompareVersions(%q,%q)=%d, 期望 %d", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+func TestReleaseSourceIsForkRepo(t *testing.T) {
+	if Repo != "huocai250/ARTEX-Pro" {
+		t.Fatalf("应用内更新源 = %q，期望 huocai250/ARTEX-Pro", Repo)
+	}
+	want := "https://api.github.com/repos/huocai250/ARTEX-Pro/releases/latest"
+	if latestURL != want {
+		t.Fatalf("latestURL = %q，期望 %q", latestURL, want)
 	}
 }
 

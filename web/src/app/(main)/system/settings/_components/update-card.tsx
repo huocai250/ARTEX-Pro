@@ -227,6 +227,20 @@ export function UpdateCard() {
           )}
         </div>
 
+        {info?.repo && (
+          <p className="text-xs text-muted-foreground">
+            更新源：
+            <a
+              href={`https://github.com/${info.repo}`}
+              target="_blank"
+              rel="noreferrer"
+              className="font-mono underline underline-offset-4 hover:text-foreground"
+            >
+              {info.repo}
+            </a>
+          </p>
+        )}
+
         {info?.boot_notice && (
           <p className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
             <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
