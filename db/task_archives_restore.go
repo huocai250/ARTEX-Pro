@@ -9,7 +9,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // CompleteTaskArchive performs the hot-store compaction only after the external
@@ -64,9 +63,6 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if _, err := tx.Exec(`LOCK TABLE assets, exploration_anchors IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM intercept_pending WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(taskID, 10)); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(taskID, 10)); err != nil {
 		return err
 	}
@@ -96,9 +92,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_cyberspace_candidates WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
-		{`DELETE FROM task_redteam_authorization_scopes WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
-		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM exploration_nodes WHERE exploration_id=$1`, []any{expID}},
 	} {
@@ -249,7 +243,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	}
 	// Insert graph rows in foreign-key order. The archived stub has no graph rows,
 	// so an ID conflict signals external corruption and must stop the restore.
-	for _, table := range []string{"exploration_nodes", "exploration_edges", "exploration_anchors", "task_constraints", "activity"} {
+	for _, table := range []string{"exploration_nodes", "exploration_edges", "exploration_anchors", "activity"} {
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
@@ -268,9 +262,6 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		return nil, err
 	} else {
 		warnings = append(warnings, warning...)
-	}
-	if err := insertArchiveRows(tx, "task_redteam_authorization_scopes", remappedTables["task_redteam_authorization_scopes"]); err != nil {
-		return nil, fmt.Errorf("restore task_redteam_authorization_scopes: %w", err)
 	}
 	if warning, err := restoreTaskLLMProfiles(tx, remappedTables["task_llm_profiles"]); err != nil {
 		return nil, err
@@ -303,9 +294,6 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
-	}
-	if err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
-		return nil, err
 	}
 	warningsRaw, _ := json.Marshal(warnings)
 	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
@@ -422,11 +410,10 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	}
 	allowed := map[string]bool{
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
-		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
+		"activity": true, "task_asset_links": true, "findings": true,
 		"finding_delivery_reports": true,
 		"task_cyberspace_evidence": true, "task_cyberspace_candidates": true, "task_cyberspace_reviews": true,
-		"task_redteam_authorization_scopes": true,
-		"llm_records":                       true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
+		"llm_records": true, "llm_usage": true, "skill_usage": true, "tool_usage": true,
 		"side_question_sessions": true, "side_question_requests": true,
 	}
 	if !allowed[table] {
@@ -703,44 +690,6 @@ func restoreTaskLLMProfiles(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 		position++
 	}
 	return warnings, nil
-}
-
-func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
-	rows, err := decodeArchiveRows(raw)
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		// Archives predating approval snapshots lack this NOT NULL column.
-		if source, _ := row["decision_source"].(string); source == "" {
-			source = "unknown"
-			if row["rule_id"] != nil {
-				source = "rule"
-			} else if reason, _ := row["reason"].(string); strings.HasPrefix(reason, "[模型]") {
-				source = "model"
-			}
-			row["decision_source"] = source
-		}
-		if status, _ := row["status"].(string); status == "pending" {
-			row["status"] = "timeout"
-			row["reason"] = "任务归档期间审批已超时"
-			row["decided_at"] = time.Now().UTC()
-			if audit, ok := row["audit"].(map[string]any); ok {
-				audit["effective_action"] = "deny"
-				audit["decision_reason"] = "任务归档期间审批已超时"
-				audit["execution_status"] = "not_executed"
-			}
-		} else if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
-			// An archived run cannot resume its former result callback.
-			audit["execution_status"] = "unknown"
-		}
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	encoded, _ := json.Marshal(rows)
-	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
-	return err
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {

@@ -625,7 +625,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()  // 修复旧迁移误删：把 search_all_worker_traces/get_worker_trace/node_detail 补绑回 worker(一次性)
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
-	s.reseedGoalsPrompt()                  // goals 提示词加入「抽操作约束」步 → 旧库追加一版新默认(一次性)
+	s.reseedGoalsPrompt()                  // 刷新旧库 goals 默认提示词，移除抽操作约束步骤（一次性）
 	s.reseedMainAgentPrompt()              // mainagent 提示词加入「目标达成后 add_intent 反问是否建目标」(一次性)
 	s.upgradeVerificationPrompts()         // 仅替换仍为旧默认值的提示词
 	s.seedReporterAgent()                  // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
@@ -1664,11 +1664,9 @@ func (s *Server) unbindGoalMetDefault() {
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
-// reseedGoalsPrompt 把 goals 目标拆解器的提示词刷成【当前代码默认】——因为默认正文新增了
-// 「先抽操作约束(set_constraints)再拆目标」这一步,而 SeedPromptIfEmpty 首插入only,旧库
-// 已有的 version 1 收不到这步。这里用版本管理【追加一个新版本】并切过去(ResetPromptToDefault),
-// 旧的版本仍保留在历史里,用户若自定义过可从版本记录找回。settings flag 守卫 → 只做一次;
-// 以后默认再变就 bump 这个 flag。全新库无需处理(SeedPromptIfEmpty 已 seed 最新默认)。
+// reseedGoalsPrompt 把 goals 目标拆解器的旧默认提示词刷成【当前代码默认】——旧版默认正文
+// 含「先抽操作约束(set_constraints)再拆目标」步骤，现已移除。用版本管理追加新版本并切过去,
+// 旧版本保留在历史里可找回。settings flag 守卫只做一次; 全新库已直接 seed 最新默认。
 func (s *Server) reseedGoalsPrompt() {
 	const flag = "goals_prompt_constraint_step_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
@@ -1691,7 +1689,7 @@ func (s *Server) reseedGoalsPrompt() {
 		log.Printf("[prompts] goals 提示词重刷为新默认失败: %v", err)
 		return
 	}
-	log.Printf("[prompts] goals 提示词已追加新默认版本(加入抽操作约束步,一次性)")
+	log.Printf("[prompts] goals 提示词已追加新默认版本(移除操作约束步骤,一次性)")
 }
 
 // reseedMainAgentPrompt 把 mainagent 提示词刷成【当前代码默认】——默认正文新增了「目标全部

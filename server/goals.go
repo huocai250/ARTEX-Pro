@@ -67,7 +67,7 @@ func (s *Server) startTaskEngine(t *Task) {
 		return
 	}
 	if summary := s.runTaskCyberspaceDiscovery(ctx, t); summary.TargetDomain != "" || summary.TargetIP != "" || summary.CandidatesSaved > 0 || len(summary.Warnings) > 0 {
-		message := fmt.Sprintf("网络空间搜索已由后端完成：保存候选 %d 个，自动安排测试 %d 个，待人工复核 %d 个", summary.CandidatesSaved, summary.AutoScheduled, summary.PendingCandidates)
+		message := fmt.Sprintf("网络空间搜索已由后端完成：保存候选 %d 个，自动安排测试 %d 个，任务候选总数 %d 个", summary.CandidatesSaved, summary.AutoScheduled, summary.TotalCandidates)
 		if len(summary.Warnings) > 0 {
 			message += "；" + strings.Join(summary.Warnings, "；")
 		}
@@ -435,9 +435,21 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		as = s.m.Assets()
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	// 任务目标字段可能为空（例如仅提供描述或名称的任务）：依次回退，避免目标拆解
+	// 得到空文本、不产生任何 goal 节点，使新任务在首轮规划前被误判为已结束。
+	goalText := strings.TrimSpace(t.Goal)
+	if goalText == "" {
+		goalText = strings.TrimSpace(t.Description)
+	}
+	if goalText == "" {
+		goalText = strings.TrimSpace(t.Name)
+	}
+	if goalText == "" {
+		goalText = "完成用户提交的安全测试任务目标"
+	}
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
+	decomposed := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, goalText, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
 	s.engine.EndLLMCall(t.ID)
 	for _, g := range decomposed {
 		if strings.TrimSpace(g.Text) != "" {
@@ -448,7 +460,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		// No decomposed goals (LLM error / no provider): use the raw task goal verbatim
 		// as a single goal so the task still has something to judge against. This is the
 		// only path that writes here — decomposed goals are already persisted by the tool.
-		if g := strings.TrimSpace(t.Goal); g != "" {
+		if g := goalText; g != "" {
 			log.Printf("[goals] task %s: LLM 目标拆解无产出，回退为「原始目标作为单目标」", t.ID)
 			origin, _ := t.Store.OriginFactID()
 			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)

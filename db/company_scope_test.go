@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// TestParseScopeLine covers classification + guardrails without a DB.
+// TestParseScopeLine covers classification without a DB.
 func TestParseScopeLine(t *testing.T) {
 	cases := []struct {
 		in      string
@@ -16,9 +16,11 @@ func TestParseScopeLine(t *testing.T) {
 		{"example.com", "domain", false},
 		{"https://sub.example.com/path", "domain", false},
 		{"1.2.3.4", "ip", false},
-		{"10.0.0.0/8", "", true}, // over-broad IPv4 (< /16)
+		{"10.0.0.0/8", "cidr", false},
+		{"0.0.0.0/0", "cidr", false},
+		{"2001:db8::/16", "cidr", false},
 		{"198.51.100.0/24", "cidr", false},
-		{"co.uk", "", true}, // bare public suffix
+		{"co.uk", "domain", false},
 		{"not a host", "", true},
 		{"1.2.3.1-1.2.3.9", "", true}, // ranges must be CIDR
 	}
@@ -72,8 +74,8 @@ func TestParseAutoScopeLine(t *testing.T) {
 		{name: "invalid ipv4", input: "999.0.0.1", wantErr: true},
 		{name: "invalid ipv6", input: "2001:db8::zz", wantErr: true},
 		{name: "invalid ipv6 cidr", input: "2001:db8::zz/64", wantErr: true},
-		{name: "overbroad cidr", input: "10.0.0.0/8", wantErr: true},
-		{name: "bare suffix", input: "co.uk", wantErr: true},
+		{name: "overbroad cidr", input: "10.0.0.0/8", kind: "cidr", normalized: "10.0.0.0/8"},
+		{name: "bare suffix", input: "co.uk", kind: "domain", normalized: "co.uk"},
 		{name: "empty domain label", input: "foo..example.com", wantErr: true},
 	}
 	for _, tc := range cases {

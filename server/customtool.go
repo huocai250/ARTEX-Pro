@@ -19,7 +19,6 @@ import (
 
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
-	"github.com/wpsec/ARTEX-local/agent"
 	"github.com/wpsec/ARTEX-local/db"
 )
 
@@ -443,14 +442,7 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
-	runInfo := agent.RunInfoFrom(ctx)
-	if runInfo.NetworkRestricted {
-		tr, err := taskScopedHTTPTransport(runInfo.EgressProxy, runInfo.EgressCACert)
-		if err != nil {
-			return actool.Errorf("任务授权出口代理不可用: " + err.Error()), nil
-		}
-		client.Transport = tr
-	} else if tr := s.httpProxyTransport(spec); tr != nil {
+	if tr := s.httpProxyTransport(spec); tr != nil {
 		client.Transport = tr
 	}
 	resp, err := client.Do(req)
@@ -462,30 +454,6 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}
 	b, _ := json.Marshal(out)
 	return actool.Text(actool.Capture(tc, string(b))), nil
-}
-
-func taskScopedHTTPTransport(proxyAddr, caFile string) (*http.Transport, error) {
-	proxyURL, err := url.Parse(strings.TrimSpace(proxyAddr))
-	if err != nil || proxyURL.Scheme != "http" || proxyURL.Host == "" {
-		return nil, fmt.Errorf("invalid task-scoped proxy URL")
-	}
-	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
-	if caFile == "" {
-		return transport, nil
-	}
-	pem, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, fmt.Errorf("load recording proxy CA: %w", err)
-	}
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("recording proxy CA is invalid")
-	}
-	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	return transport, nil
 }
 
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil

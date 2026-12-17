@@ -54,21 +54,6 @@ func TestIsThinkingOnlyTurn(t *testing.T) {
 	}
 }
 
-// fakeHooks 是一个可编程的 inner HookRunner，用来验证 steerHooks 对 inner 决定的尊重。
-type fakeHooks struct {
-	prevent  bool
-	blocking []string
-	msg      string
-}
-
-func (f fakeHooks) PreToolUse(context.Context, string, []byte) (bool, string, []byte) {
-	return false, "", nil
-}
-func (f fakeHooks) PostToolUse(context.Context, string, []byte, []byte, bool) {}
-func (f fakeHooks) Stop(context.Context, []llm.Message) (bool, []string, string) {
-	return f.prevent, f.blocking, f.msg
-}
-
 func TestSteerHooksStopNudgesEmptyTurn(t *testing.T) {
 	empty := []llm.Message{assistantThinking("我应该先枚举子域名")}
 
@@ -115,25 +100,6 @@ func TestSteerHooksStopNudgesEmptyTurn(t *testing.T) {
 		h := steerHooks{nudges: &atomic.Int64{}, limit: 0}
 		if _, blocking, _ := h.Stop(context.Background(), empty); blocking != nil {
 			t.Fatalf("已关闭仍在注入: %v", blocking)
-		}
-	})
-
-	t.Run("inner 决定硬停时不叠加", func(t *testing.T) {
-		h := steerHooks{inner: fakeHooks{prevent: true, msg: "guard 拒绝收场"}, nudges: &atomic.Int64{}, limit: defaultEmptyTurnNudges}
-		prevent, blocking, msg := h.Stop(context.Background(), empty)
-		if !prevent || msg != "guard 拒绝收场" || blocking != nil {
-			t.Fatalf("inner 的硬停被改写: prevent=%v blocking=%v msg=%q", prevent, blocking, msg)
-		}
-		if n := h.nudges.Load(); n != 0 {
-			t.Fatalf("让位给 inner 时不应消耗配额, got %d", n)
-		}
-	})
-
-	t.Run("inner 已要续跑时不叠加", func(t *testing.T) {
-		h := steerHooks{inner: fakeHooks{blocking: []string{"guard 的续跑理由"}}, nudges: &atomic.Int64{}, limit: defaultEmptyTurnNudges}
-		_, blocking, _ := h.Stop(context.Background(), empty)
-		if len(blocking) != 1 || blocking[0] != "guard 的续跑理由" {
-			t.Fatalf("inner 的续跑消息被改写: %v", blocking)
 		}
 	})
 

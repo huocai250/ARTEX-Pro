@@ -1,223 +1,349 @@
-<h2 align="center"><a href="https://github.com/wpsec/ARTEX-Pro/tree/main">ARTEX-Pro 正式版</a></h2>
-<p align="center"><code>main</code> 为 ARTEX-Pro 正式主分支 · 日常开发：<code>artex-dev</code> · 原生 ARTEX 源码备份：<code>artex-native-backup</code></p>
+<h1 align="center">ARTEX-Pro（huocai250 修改版）</h1>
 
-<div align="center">
+<p align="center">AI 驱动的自主渗透测试系统 · Go 后端 + Next.js 内嵌前端 + PostgreSQL</p>
 
-# ARTEX-Pro
+<p align="center">
+<a href="https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.20-huocai.1">下载 v0.3.20-huocai.1</a> ·
+<a href="https://github.com/huocai250/ARTEX-Pro/issues">问题反馈</a> ·
+<a href="https://github.com/wpsec/ARTEX-Pro">上游项目</a>
+</p>
 
-AI 自主渗透测试系统（Go 后端 + Next.js 前端）
+> 本项目是基于 [wpsec/ARTEX-Pro](https://github.com/wpsec/ARTEX-Pro)（其源码继承自 Autumn-27 的原始 ARTEX）继续修改的独立发行版，由 **huocai250** 维护。本仓库不是上游官方发行渠道，也不代表原作者或原项目背书。项目来源与许可证见 [NOTICE.md](NOTICE.md)。
 
-
-**ARTEX-Pro 是基于原始 ARTEX 项目源码继续开发的独立修改版本，由当前仓库独立维护版本与发布；原始项目由 Autumn-27 创建。项目来源和许可说明见 [NOTICE.md](NOTICE.md)。**
-
-**原始项目已停止维护。当前仓库独立维护源码、Docker Compose、容器镜像与 Release；测试当前源码请按下方步骤本地构建。**
-
-</div>
+本修改版适合在**明确授权的渗透测试、红队演练、安全教学与自有靶场**中使用。它移除了上游默认的人工审批、操作约束和命令拦截等底层限制，Agent 的工具调用、文件读写、网络访问、任务范围扩展与自动辅助会直接执行；请自行控制访问权限和使用范围。
 
 ---
 
-## 截图预览
+## 一、本修改版包含什么
 
-| 仪表盘（总览 / Token 消耗 / 活动流） | 任务列表 |
-| :---: | :---: |
-| ![仪表盘](screenshots/dashboard.png) | ![任务](screenshots/tasks.png) |
+### 1. 开放的自主执行链
 
-| 任务 · 执行过程（会话 / 工具调用） | 探索链路 |
-| :---: | :---: |
-| ![执行过程](screenshots/sessions.png) | ![探索链路](screenshots/graph.png) |
+- 移除上游默认的 `guard/intercept` 人工审批门、操作约束注入、任务代理强制校验与命令拦截限制。
+- Agent 可自主创建和执行意图、调用 Bash/HTTP/浏览器工具、读写文件、扩展任务资产和范围，并在发现新事实或漏洞后继续规划后续利用链。
+- 任务调度、探索图、资产图、流量录制代理、报告、MCP、LLM 配置和人工对话等主体功能保留。
 
-| 发现 | 资产 |
-| :---: | :---: |
-| ![发现](screenshots/findings.png) | ![资产](screenshots/assets.png) |
+### 2. AI 自动辅助
 
-| 资产覆盖图（力导向布局 · 已测高亮 · 节点折叠展开） |
-| :---: |
-| ![资产覆盖图](screenshots/assets_test.png) |
+设置页提供「AI 自动辅助」开关，配置对新一轮规划生效：
 
-| 流量录制 | 人在环路对话 |
-| :---: | :---: |
-| ![流量](screenshots/traffic.png) | ![对话](screenshots/chat.png) |
+| 开关 | 默认 | 内置行为 |
+| --- | --- | --- |
+| `auto_surface_enabled` 自动攻击面 | 开启 | 对任务已登记资产发送少量低影响 GET（每任务最多 2 轮、每轮最多 5 个 URL、5 秒超时、不跟随跳转、只取最多 2048 字节正文片段）作为规划参考。 |
+| `auto_advisor_enabled` 自动参谋 | 开启 | 使用独立模型调用给出最多 4 条验证假设（每任务最多 2 次、冷却约 260 秒、单次 20 秒超时）；仅进入参考上下文，不直接调用工具，不写入漏洞事实。 |
+| `auto_chain_enabled` 自动续跳 | 关闭 | 在新漏洞触发器产生时，自动派生最多 3 条继续验证/利用链的意图，并尽量关联来源事实。 |
 
-| Agent 管理 | LLM 配置 |
-| :---: | :---: |
-| ![Agent](screenshots/agents.png) | ![LLM](screenshots/llm.png) |
+这些次数与超时是控制模型开销和上下文的内置保护，不是人工审批。详见 [自动辅助说明](docs/2026-12-17-自动辅助.md)。
 
-| 拦截审批 | 后端日志 |
-| :---: | :---: |
-| ![拦截](screenshots/intercept.png) | ![日志](screenshots/logs.png) |
+### 3. 跨平台 Release 与一键安装器
 
+- 预编译 **Linux amd64 / arm64、macOS amd64 / arm64（Intel / Apple Silicon）、Windows amd64** 五个平台的原生程序包，内嵌 Next.js 前端、`skills/` 与启动脚本，运行时不要求安装 Go 或 Node.js。
+- 提供 `get.sh`（Linux / macOS）和 `get.ps1` / `get.cmd`（Windows x64）一键安装器：自动查询本仓库最新 Release、下载对应包、用 `SHA256SUMS` 校验、解压并保留数据目录升级；可自动用 Docker 启动本机 PostgreSQL，也可连接已有 PostgreSQL。
+- Release 同时发布 `SHA256SUMS` 与 Kali 完整工具包。
+
+### 4. 带完整安全工具链的 Kali 离线部署包
+
+另在 Release 中提供 `artex-pro-kali-oneclick-0.3.20.tar.gz`，适合希望在一个镜像内直接使用 ZAP、sqlmap、ffuf、nuclei 的使用者。它在本地旧运行时镜像之上离线补齐并验证：
+
+| 工具 | 版本 | 位置 / 说明 |
+| --- | --- | --- |
+| OpenJDK 无头运行时 | 17.0.21.1 | ZAP 运行依赖，随包离线提供 `java17-debs.tar.gz` |
+| OWASP ZAP | 2.17.0 | `/opt/zap`，含 MCP Integration 0.5.0 等插件；可通过内置 ZAP MCP 使用 |
+| sqlmap | 1.10.11（`1.10.11#stable`） | `/usr/local/bin/sqlmap` |
+| ffuf | 2.3.0 | `/usr/local/bin/ffuf` |
+| nuclei | 3.11.1 | `/usr/local/bin/nuclei`，随包带官方 nuclei-templates |
+
+离线工具层由 [`Dockerfile.kali`](Dockerfile.kali) 构建，使用 `tools.tar.gz` 与 `java17-debs.tar.gz`（两者已包含在 Kali 一键 tar.gz 中，不放进 Git 仓库）。详细步骤、变量与验证记录见 [Kali 离线工具包部署说明](docs/2026-12-18-Kali离线工具包.md)。
+
+> **原生 Release zip 不含 ZAP、sqlmap、ffuf、nuclei**。需要完整工具链请使用 Kali 完整部署包，或在标准 Dockerfile/自行维护的容器中安装这些可选工具。
 
 ---
 
-## 审批记录详情
+## 二、安装方式总览
 
-全局「审批记录」、任务内「拦截审批」及对话中的审批卡片均支持展开查看详情。展示结构参考
-[AegisHook 的审批详情组件](https://github.com/RuoJi6/AegisHook/blob/main/web/src/components/CallDetail.vue)，沿用 ARTEX-Pro 的组件和主题：
+| 系统 / 场景 | 推荐方式 | 需要预先准备 |
+| --- | --- | --- |
+| Windows 10/11 x64 | `get.ps1` / `get.cmd` 一键安装 | 已启动的 Docker Desktop（自动创建 PostgreSQL 容器），或自备 PostgreSQL 并设置 `ARTEX_PG_DSN` |
+| Linux x86_64 / arm64 | `get.sh` 一键安装 | `curl`、`unzip`（或 `python3`）；Docker Engine 或自备 PostgreSQL |
+| macOS Intel / Apple Silicon | `get.sh` 一键安装 | `curl`、`unzip`（或 `python3`）；Docker Desktop/Colima 等可用 Docker，或自备 PostgreSQL |
+| 已有 PostgreSQL，不想用 Docker | 任一原生一键安装器 + `ARTEX_PG_DSN`，或手动解压 Release | 可访问的 PostgreSQL 数据库与账号 |
+| Kali，想开箱使用 ZAP/sqlmap/ffuf/nuclei | Release 中的 `artex-pro-kali-oneclick-0.3.20.tar.gz` | Kali amd64、普通用户 + `sudo`、初始 apt/npm 网络 |
+| 二次开发 / 自定义构建 | 按本文「从源码构建」自行编译 | Go 1.26.11+、Node.js 20+、npm、Docker Compose（构建镜像时） |
 
+安装完成后打开 `http://127.0.0.1:8787/setup` 设置管理员密码，再在「LLM 配置」填写模型 API Key。
 
-## 首次部署：Release 二进制（无需容器）
+### 安装器做了什么
 
-正式版 [GitHub Release](https://github.com/wpsec/ARTEX-Pro/releases/latest) 提供 Linux `amd64` / `arm64`、macOS `amd64` / `arm64` 和 Windows `amd64` 压缩包。包内包含 ARTEX-Pro 可执行文件、内嵌前端、启动脚本和 `skills/`，无需安装 Go、Node.js 或 Docker。下载对应系统和架构的压缩包后解压即可，文件名格式为 `artex-<版本>-<系统>-<架构>.zip`；发布页同时提供 `SHA256SUMS` 供校验。
+`get.sh` / `get.ps1` 执行以下流程：
 
-二进制部署需要单独准备可访问的 PostgreSQL 数据库。Release 压缩包不包含 Docker 镜像内的 PostgreSQL、OWASP ZAP、ffuf 和 sqlmap；需要这些随镜像提供的服务或工具时，请使用下方的 Docker Compose 部署方式。
+1. 未指定 `ARTEX_VERSION` 时查询 `huocai250/ARTEX-Pro` 最新 Release，按当前系统与 CPU 架构选择 zip。
+2. 下载 zip 与 `SHA256SUMS`，校验文件长度和 SHA-256；不匹配立即中止。
+3. 解压到安装目录下的 `app/`，保留已有 `data/` 与 `config.json`；旧 `app/` 先移到临时备份，替换失败时回滚。
+4. 如果未设置 `ARTEX_PG_DSN` 且没有已有 `config.json`：检查 Docker，创建仅监听 `127.0.0.1:15432` 的 `postgres:16-alpine` 容器 `artex-pro-pg`，生成随机数据库密码并写入仅当前用户可读的 `config.json`。已有容器由本安装器创建时复用其密码，重复运行不会重新生成密码。
+5. 启动原生 `artex`（默认仅监听 `127.0.0.1:8787`，流量录制代理 `127.0.0.1:8788`），轮询 `/api/health`，就绪后打开或提示 `/setup`。
 
-### 1. 配置数据库
+默认安装目录：Linux/macOS 为 `~/.artex-pro`，Windows 为 `%LOCALAPPDATA%\ARTEX-Pro`。
 
-复制包内示例配置，并编辑 `database` 指向已有的 PostgreSQL。也可以通过环境变量 `ARTEX_PG_DSN` 提供连接串；环境变量优先于配置文件。示例配置中的 `skill_dir` 是镜像路径，独立部署时请删除该字段以使用包内 `skills/`，或改成解压目录下的 `./skills`。妥善保管含数据库凭据的 `config.json`，不要提交到仓库。
+> 安装器使用 Docker 只负责启动 PostgreSQL，并不会安装 Docker 本身。Windows 需要 Docker Desktop；Linux 需要可用的 Docker Engine 且当前用户可运行 `docker`（或 `sudo -n docker`）。没有 Docker 时请使用已有 PostgreSQL。
+
+---
+
+## 三、一键安装
+
+### 1. Linux / macOS
 
 ```bash
-# Linux / macOS
-cp config.example.json config.json
+curl -fsSL https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.sh | bash
+```
+
+固定版本、换安装目录或使用其他端口：
+
+```bash
+# 以管道方式传环境变量时，把变量放在 bash 前
+curl -fsSL https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.sh | \
+  ARTEX_VERSION=v0.3.20-huocai.1 ARTEX_HOME="$HOME/artex-pro" \
+  ARTEX_HTTP_PORT=8787 ARTEX_PROXY_PORT=8788 bash
+```
+
+也可以先下载再执行，查看 `--help`：
+
+```bash
+curl -fL -o get.sh https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.sh
+bash get.sh --help
+bash get.sh --version v0.3.20-huocai.1 --dir "$HOME/artex-pro"
+```
+
+支持的命令行参数：`--version`、`--dir`、`--http-port`、`--proxy-port`、`--db-port`、`--db-dsn`、`--no-start`、`--foreground`、`--help`。
+
+### 2. Windows 10/11 x64
+
+**PowerShell 一键脚本**（推荐）：
+
+```powershell
+irm https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.ps1 | iex
+```
+
+指定版本或端口：
+
+```powershell
+$env:ARTEX_VERSION = 'v0.3.20-huocai.1'
+$env:ARTEX_HOME = 'D:\Tools\ARTEX-Pro'
+$env:ARTEX_HTTP_PORT = '8787'
+irm https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.ps1 | iex
+```
+
+**命令提示符 / 双击包装脚本**：
+
+```powershell
+Invoke-WebRequest -UseBasicParsing `
+  https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.cmd -OutFile "$HOME\Downloads\get.cmd"
+& "$HOME\Downloads\get.cmd"
+```
+
+`get.cmd` 使用系统自带的 Windows PowerShell 下载并执行 `get.ps1`，失败时暂停显示错误。需要在图形界面中自动打开浏览器时使用 `get.ps1`（或先手动访问 `/setup`）。Windows 安装器只接受 PowerShell 语法，不支持 Linux 版位置参数形式。
+
+### 3. 使用已有 PostgreSQL（任一系统）
+
+先准备数据库和账号，再设置 DSN。设置 DSN 后安装器不会创建本地 Docker 数据库，也不会写入包含该库密码的 `config.json`。
+
+Linux / macOS：
+
+```bash
+ARTEX_PG_DSN='postgres://artex:你的密码@127.0.0.1:5432/artex?sslmode=disable' \
+  bash get.sh --version v0.3.20-huocai.1
 ```
 
 Windows PowerShell：
 
 ```powershell
-Copy-Item config.example.json config.json
+$env:ARTEX_PG_DSN = 'postgres://artex:你的密码@127.0.0.1:5432/artex?sslmode=disable'
+irm https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.ps1 | iex
 ```
 
-### 2. 启动并设置管理员密码
+数据库需提前创建且账号有建表、读写权限。连接串中包含密码时请勿写入脚本、命令历史或 Issue。
 
-使用随包提供的启动脚本，以便程序在应用更新后自动重新启动：
+### 4. 常用环境变量
+
+Linux/macOS 的 `get.sh` 与 Windows 的 `get.ps1` 使用相同的环境变量名（Windows 不支持的环境变量会被忽略）：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ARTEX_VERSION` | 最新 Release 标签 | 固定版本，如 `v0.3.20-huocai.1` |
+| `ARTEX_HOME` | `~/.artex-pro` / `%LOCALAPPDATA%\ARTEX-Pro` | 安装根目录，含 `app/`、`data/`、`config.json`、`artex.log`、`artex.pid` |
+| `ARTEX_BIND` | `127.0.0.1` | HTTP 监听地址；仅本机使用不要改成 `0.0.0.0` |
+| `ARTEX_HTTP_PORT` | `8787` | Web/API 端口 |
+| `ARTEX_PROXY_PORT` | `8788` | 流量录制代理端口（仅监听 `127.0.0.1`） |
+| `ARTEX_DB_PORT` | `15432` | 本地 Docker PostgreSQL 映射端口（仅监听 `127.0.0.1`） |
+| `ARTEX_PG_DSN` | 空 | 已有 PostgreSQL 连接串；设置后跳过 Docker 数据库配置 |
+| `ARTEX_PG_CONTAINER` | `artex-pro-pg` | 本地数据库容器名 |
+| `ARTEX_PG_VOLUME` | `artex-pro-pgdata` | 本地数据库数据卷名 |
+| `ARTEX_POSTGRES_IMAGE` | `postgres:16-alpine` | 本地数据库镜像 |
+| `ARTEX_NO_START` | `0` | 设为 `1` 只下载安装，不启动服务 |
+| `ARTEX_FOREGROUND` | `0` | 设为 `1` 前台运行，便于看日志（Linux/macOS；Windows 也可用） |
+| `ARTEX_RESTART` | `0` | 设为 `1` 重装后重启本安装器记录的旧进程；默认只更新文件不重启 |
+| `ARTEX_DOWNLOAD_BASE` | GitHub Release 下载地址 | 镜像/内网下载基址；`SHA256SUMS` 也从该地址读取 |
+| `ARTEX_REPO_OWNER` / `ARTEX_REPO_NAME` | `huocai250` / `ARTEX-Pro` | 查询最新 Release 时使用的仓库（`get.sh` 支持，`get.ps1` 支持前两项） |
+
+示例：仅安装不启动、装好后手工配置：
 
 ```bash
-# Linux / macOS
-./start.sh -addr :8787 -proxy 127.0.0.1:8788
+ARTEX_NO_START=1 ARTEX_HOME="$HOME/artex-pro" bash get.sh --version v0.3.20-huocai.1
 ```
+
+安装后首次运行管理员设置前，健康检查接口 `/api/health` 即可返回 200，不代表已设置管理员密码。
+
+---
+
+## 四、手动安装 Release 二进制
+
+Release 页面：[v0.3.20-huocai.1](https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.20-huocai.1)。对应文件：
+
+| 系统 | 架构 | 文件名 |
+| --- | --- | --- |
+| Linux | x86_64 / amd64 | `artex-0.3.20-huocai.1-linux-amd64.zip` |
+| Linux | arm64 / aarch64 | `artex-0.3.20-huocai.1-linux-arm64.zip` |
+| macOS | Intel / amd64 | `artex-0.3.20-huocai.1-darwin-amd64.zip` |
+| macOS | Apple Silicon / arm64 | `artex-0.3.20-huocai.1-darwin-arm64.zip` |
+| Windows | x64 / amd64 | `artex-0.3.20-huocai.1-windows-amd64.zip` |
+
+下载地址格式为 `https://github.com/huocai250/ARTEX-Pro/releases/download/v0.3.20-huocai.1/<文件名>`，同目录 `SHA256SUMS` 提供全部文件的 SHA-256。每个 zip 内有一级同名目录，包含 `artex`（Windows 为 `artex.exe`）、`start.sh` / `start.bat`、`skills/`、`config.example.json` 等。
+
+### 1. 准备 PostgreSQL
+
+原生程序必须连接 PostgreSQL。可以使用：
+
+- 任何可访问的 PostgreSQL 14+（推荐 16）；先在数据库中创建 `artex` 用户与 `artex` 数据库并授权；
+- 或只启动一个 PostgreSQL 容器：
+
+```bash
+docker run -d --name artex-pro-pg \
+  -p 127.0.0.1:15432:5432 \
+  -e POSTGRES_USER=artex -e POSTGRES_DB=artex -e POSTGRES_PASSWORD='请替换为随机强密码' \
+  -v artex-pro-pgdata:/var/lib/postgresql/data --restart unless-stopped postgres:16-alpine
+```
+
+连接串示例：`postgres://artex:密码@127.0.0.1:15432/artex?sslmode=disable`。也可以复制 `config.example.json` 为 `config.json`，删除其中示例 `skill_dir`（或改为实际 `skills/` 路径），并在 `database` 填入相同字段。`ARTEX_PG_DSN` 优先于 `config.json`。含密码的配置和 DSN 不要提交或外发。
+
+### 2. 解压并启动
+
+**Linux x86_64 示例：**
+
+```bash
+curl -fLO https://github.com/huocai250/ARTEX-Pro/releases/download/v0.3.20-huocai.1/artex-0.3.20-huocai.1-linux-amd64.zip
+unzip artex-0.3.20-huocai.1-linux-amd64.zip
+cd artex-0.3.20-huocai.1-linux-amd64
+export ARTEX_PG_DSN='postgres://artex:密码@127.0.0.1:15432/artex?sslmode=disable'
+./start.sh -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788 -data "$PWD/data"
+```
+
+**macOS Apple Silicon 示例：** 将上面 zip 换为 `artex-0.3.20-huocai.1-darwin-arm64.zip`，解压后 `cd artex-0.3.20-huocai.1-darwin-arm64`，其余命令相同；Intel Mac 使用 `darwin-amd64`。若 Gatekeeper 阻止首次运行，在「系统设置 → 隐私与安全性」中允许该文件，或从源码自行签名构建。
+
+**Windows x64（PowerShell）：**
 
 ```powershell
-# Windows
-.\start.bat -addr :8787 -proxy 127.0.0.1:8788
+$tag = 'v0.3.20-huocai.1'
+$file = 'artex-0.3.20-huocai.1-windows-amd64.zip'
+Invoke-WebRequest -UseBasicParsing "https://github.com/huocai250/ARTEX-Pro/releases/download/$tag/$file" -OutFile $file
+Expand-Archive -LiteralPath $file -DestinationPath .
+Set-Location '.\artex-0.3.20-huocai.1-windows-amd64'
+$env:ARTEX_PG_DSN = 'postgres://artex:密码@127.0.0.1:15432/artex?sslmode=disable'
+.\start.bat -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788 -data "$PWD\data"
 ```
 
-打开 **http://localhost:8787/setup** 设置管理员密码。程序默认把本地数据保存在可执行文件旁的 `data/` 目录；需要改位置时可通过 `-data` 指定。LLM 配置可登录后在系统设置中完成。
+启动后打开 `http://127.0.0.1:8787/setup`。`start.sh` / `start.bat` 会守护进程，后续升级二进制后按页面提示重启；`artex` 自身参数：`-addr` 控制 HTTP 监听，`-proxy` 控制流量录制代理（传空字符串可关闭），`-data` 控制数据目录，默认在程序旁 `data/`。配置查找顺序：环境变量 `ARTEX_CONFIG` → 当前目录 `config.json` → 可执行文件旁 `config.json`。
 
-`-proxy` 指定流量录制代理监听地址，默认使用 `127.0.0.1:8788`；不需要该代理时可传入空字符串关闭。
+---
 
-## 首次部署：Docker
+## 五、Kali 完整工具链部署包
 
-默认 Compose 部署只启动 ARTEX-Pro 和 PostgreSQL。OWASP ZAP 作为 ARTEX-Pro 容器内的进程运行，并通过内置 MCP 提供 Web 测试工具。
-
-项目版本记录在根目录的 `VERSION`，当前源码版本为 `0.3.20`，从原生 ARTEX `0.3.15` 接续。`artex-dev` 本地构建显示 `artex-pro-dev:0.3.20`。`0.3.19` 是当前可用的正式版镜像，发布后可在 `.env` 中把 `ARTEX_TAG` 设为固定版本，避免跟随 `latest` 更新。
-
-需要 Docker Engine 和 Docker Compose。
-
-### 1. 生成本机配置并启动
+需要 ZAP、sqlmap、ffuf、nuclei 的用户可直接从 Release 下载约 380 MB 的完整 tar.gz：
 
 ```bash
-./install.sh
+tag='v0.3.20-huocai.1'
+curl -fLO "https://github.com/huocai250/ARTEX-Pro/releases/download/$tag/artex-pro-kali-oneclick-0.3.20.tar.gz"
+tar -xzf artex-pro-kali-oneclick-0.3.20.tar.gz
+cd artex-pro-kali-oneclick-0.3.20
+sudo apt-get update && sudo apt-get install -y curl ca-certificates
+bash install-kali.sh
 ```
 
-选择 Docker 安装。脚本会在本机 `.env` 中为 PostgreSQL 生成随机凭据，并设为仅当前用户可读写，然后拉取镜像并启动。`.env` 不要提交到仓库。LLM API Key 可以先留空，登录后再在系统设置中配置。
+（脚本会自行检测并补齐 curl 等基础工具；上面先安装 curl 只是为了下载 tar 包。）脚本会准备 Docker/Compose、Go 与 Node 工具链（或按环境复用离线缓存），构建并启动 `artex-pro-artex-1` 与 `artex-pro-postgres-1`。服务地址 `http://<Kali-IP>:8787`，首次设置 `/setup`。若已有本机旧基础镜像 `ruoji6/artex:latest`，使用 `Dockerfile.kali` 离线添加 Java 17 与 ZAP 2.17 + MCP 0.5.0、sqlmap、ffuf、nuclei 及模板，不重新拉取重型基础镜像；工具层构建无需访问 Debian/GitHub 下载上述组件。详见 [Kali 离线工具包部署说明](docs/2026-12-18-Kali离线工具包.md)。
 
-首次启动完成后打开 **http://localhost:8787**，进入 `/setup` 设置管理员密码。
+标准仓库 [`Dockerfile`](Dockerfile) 仍用于从上游多阶段基础镜像构建自带 ZAP、ffuf、sqlmap、wafw00f 的镜像，不包含 nuclei；[`Dockerfile.kali`](Dockerfile.kali) 展示了补齐上述四种工具及其离线依赖的已验证写法。本修改版当前对外的一键安装主路径是上文的原生二进制安装器；完整 Docker 容器部署依赖较大外部镜像，未在本环境重新验证。
 
-登录页会在当前浏览器记住已确认的《使用须知》版本。须知更新后，登录时需重新确认。
+---
 
-新建数据库首次启动时，流量捕获、Agent 自动绑定已核实流量、网络搜索和 planner/worker 操作约束注入默认开启；内置命令拦截规则也默认生效。默认搜索使用 DDGS，无需 API Key。已有数据库的设置不会因升级被覆盖，可在系统配置中调整。
+## 六、从源码构建
 
-在「系统配置 → MCP」中可以查看 ZAP 工具。新部署会自动创建并授权内置 ZAP MCP；若不需要 Web 扫描，可在 `.env` 中设置 `ARTEX_ZAP_ENABLED=false`。
-
-### 2. 从当前源码构建并启动
-
-从源码构建时，需要 macOS 或 Linux、Go 1.26.11+、Node.js/npm、rsync 和 Docker Compose。运行 `./install.sh --prepare-only` 生成本机 `.env` 和随机密码，不会启动容器。LLM API Key 可以留空。
-
-从 `VERSION` 读取同一版本号，用于编译二进制和标记本地镜像：
+需要 Go 1.26.11+、Node.js 20+（推荐 22）、npm、Docker（构建容器镜像时需要）。版本号在根目录 [VERSION](VERSION)，本次修改版发行标签为 `v0.3.20-huocai.1`。
 
 ```bash
-version="$(tr -d '[:space:]' < VERSION)"
-arch="$(go env GOARCH)"
-NEXT_PUBLIC_ARTEX_IMAGE_NAME=artex-pro-dev ARTEX_BUILD_VERSION="$version" ARTEX_OUTPUT="dist/${arch}/artex" ./build.sh --target "linux/${arch}" --no-compress
+# 1. 编译前端静态资源并同步给 Go embed
+cd web
+npm ci
+npm run build:static
+cd ..
+rm -rf server/webui/dist
+cp -r web/out server/webui/dist
+
+# 2. 编译当前平台的 Linux/本机原生程序（示例为 linux/amd64；本机 Windows/macOS 开发可直接 go build）
+ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.20-huocai.1 ./build.sh --target linux/amd64 --no-compress
+# 或开发时直接运行（Linux/macOS）：go run ./cmd/artex
+
+# 3. 交叉打包全部 Release zip（Linux 环境）
+ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.20-huocai.1 ARTEX_COMPRESS=0 ARTEX_PACKAGE=1 ./build.sh --release
 ```
 
-该命令会安装前端依赖、静态构建 Next.js 前端并编译 Go 后端。`build:static` 使用 Webpack；生成的前端资源会嵌入 Linux 二进制。然后构建版本化本地镜像并启动 Compose：
+`build.sh --release` 产出 `dist/artex-<版本>-<系统>-<架构>.zip` 与 `dist/SHA256SUMS`。本次 `v0.3.20-huocai.1` 的五个 zip 在 Kali Linux 上使用 Go 1.26.11 交叉编译生成并逐一确认 ELF/Mach-O/PE 格式与校验值。
+
+如需本地运行测试：
 
 ```bash
-ARTEX_VERSION="$version" docker compose -f docker-compose.yml -f docker-compose.local.yml build artex
-ARTEX_VERSION="$version" docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+# 后端（需先准备 ARTEX_PG_DSN 或 config.json）
+go run ./cmd/artex
+
+# 前端开发服务器（代理 /api 到后端）
+cd web && npm run dev
+
+# 定向测试示例
+go test ./agent -run 'TestAutoSurface|TestAutoAdvisor|TestAutoChain' -count=1
 ```
 
-`artex-dev` 构建得到的本地镜像名为 `artex-pro-dev:<VERSION>`，并带有 `org.opencontainers.image.version` 标签。页面右上角显示 `artex-pro-dev:<VERSION>`；服务健康接口仍返回纯语义版本，供更新检查使用。正式发布镜像仍使用 `artex-pro:<VERSION>`。
+`.github/workflows/release.yml` 仅保留手动 `workflow_dispatch` 构建二进制与 Release，不再自动向原作者 GHCR 推送镜像。
 
-PostgreSQL 数据保存在 Docker 卷 `pgdata`；`./data` 和 `./skills` 保存在项目目录。升级时，旧 Compose 项目中当前配置未定义的遗留服务容器不会自动清理；确认不再需要后，可在启动命令中加入 `--remove-orphans` 移除这些容器，数据卷和镜像会保留。
+---
 
-## 日常使用
+## 七、配置与日常维护
 
-首次部署完成后，每次使用前在仓库目录启动已有服务即可，不需要重新编译：
+### LLM 配置
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
-```
+首次登录后在「系统设置 → LLM 配置」填写模型 API Key、Base URL、模型等，或通过环境变量/容器 `.env` 设置 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`、`ARTEX_LLM_PROVIDER`、`ARTEX_LLM_MODEL`、`ARTEX_LLM_BASE_URL`、`ARTEX_LLM_PROXY`。未配置模型时引擎保持 idle，`/api/health` 仍可返回正常。
 
-然后打开 **http://localhost:8787**。查看运行状态或实时日志：
+### 安装目录（一键安装器）
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml ps
-docker compose -f docker-compose.yml -f docker-compose.local.yml logs -f artex
-```
+| 路径 | 内容 |
+| --- | --- |
+| `app/` | 可执行文件、内嵌前端、`skills/`、`start.sh` / `start.bat`；升级时整体替换 |
+| `data/` | 任务/工作区数据、`jwt.key` 等，升级保留 |
+| `config.json` | 自动生成的本地数据库连接配置，含随机密码，权限 0600（Windows 仅当前用户 ACL），勿提交或公开 |
+| `artex.log` / `artex.pid` | 后台启动时的日志与进程号（Linux/macOS 以及 Windows 隐藏启动） |
+| `.version` | 已安装 Release 版本 |
 
-结束本次使用并保留数据库和本地文件：
+重复运行一键安装器默认更新文件但不重启尚在运行的旧进程（避免无提示中断任务）；设置 `ARTEX_RESTART=1` 后重跑会停止本安装器记录的进程并重新启动。Linux/macOS 可用 `kill "$(cat ~/.artex-pro/artex.pid)"` 停止后台进程；Windows 用日志/提示中的 PID 执行 `taskkill /PID <PID> /T /F`。
 
-```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml down
-```
+### 反向代理（HTTPS / 只开放 443）
 
-`down` 会移除当前 Compose 定义的容器，但保留 PostgreSQL 卷以及项目目录下的 `data/`、`skills/`；下次仍用上面的 `up -d` 启动。旧版本留下的 orphan 容器不会随 `down` 自动删除；可在确认无用后使用 `up -d --remove-orphans` 清理容器，镜像和数据卷不会被删除。
-
-## 本地重建
-
-本地修改源码后，重复编译并重建应用镜像即可。保留现有 `.env` 和 `pgdata` 卷，数据库配置与数据会继续使用：
-
-```bash
-version="$(tr -d '[:space:]' < VERSION)"
-arch="$(go env GOARCH)"
-NEXT_PUBLIC_ARTEX_IMAGE_NAME=artex-pro-dev ARTEX_BUILD_VERSION="$version" ARTEX_OUTPUT="dist/${arch}/artex" ./build.sh --target "linux/${arch}" --no-compress
-ARTEX_VERSION="$version" docker compose -f docker-compose.yml -f docker-compose.local.yml build artex
-```
-
-需要切换到新镜像时，再运行 `ARTEX_VERSION="$version" docker compose -f docker-compose.yml -f docker-compose.local.yml up -d`。若只想构建供检查，不要运行这一步；它会重建并启动 Compose 中的 ARTEX-Pro 服务。
-
-## 配置
-
-**数据库**（`config.json`，或用环境变量 `ARTEX_PG_DSN` 覆盖）：
-
-```json
-{
-  "database": {
-    "host": "127.0.0.1", "port": 5432,
-    "user": "artex", "password": "yourpass",
-    "dbname": "artex", "sslmode": "disable"
-  }
-}
-```
-
-**LLM**：`export ANTHROPIC_API_KEY=sk-...`（或 `OPENAI_API_KEY`），也可在 UI 的「LLM 配置」页填写。
-可选：`ARTEX_LLM_PROVIDER` / `ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` / `ARTEX_LLM_PROXY`。
-
-**并发**：每个任务的 work agent 数在「系统设置」里配置（默认 3）。
-
-任务可以设置每日运行时段，窗口结束后自动暂停，开放后由人工确认开始或继续。[任务运行窗口](docs/2026-11-26-任务运行窗口.md)
-
-**常用参数**：`./start.sh -addr :8787 -proxy :8788`（`-addr` 前端+API，`-proxy` 流量录制代理）。启动脚本会把参数原样透传给 `artex`。
-
-### 反向代理部署（HTTPS / 只开放 443）
-
-前端和 API/SSE 都由同一个后端端口（默认 `:8787`）提供，实时活动流默认走**同源**地址，因此**无需配置 `NEXT_PUBLIC_SSE_BASE`**，公网只开放 443、把 8787 留在内网即可。
-
-SSE 是长连接 + 持续推送，反代**必须关闭缓冲**，否则浏览器能连上却收不到事件（表现为活动流一直转圈）。Nginx 示例：
+前端与 API/SSE 由同一个后端端口提供，默认 SSE 同源，无需构建 `NEXT_PUBLIC_SSE_BASE`。SSE 是长连接，反代必须关闭缓冲（Nginx 示例）：
 
 ```nginx
 server {
     listen 443 ssl;
     server_name your.domain.com;
-    # ssl_certificate / ssl_certificate_key ...
+    # ssl_certificate ...;
 
     location / {
         proxy_pass http://127.0.0.1:8787;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
-
-        # SSE 关键项：关缓冲、长超时、HTTP/1.1
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 3600s;
@@ -227,303 +353,59 @@ server {
 }
 ```
 
-> 仅当 SSE 需要走与页面不同的来源（如独立子域）时，才在**构建期**设置 `NEXT_PUBLIC_SSE_BASE`（该变量在 `next build` 时固化进静态包，容器运行时再设无效）。
+仅当页面与 SSE 需要不同来源时才在构建期设置 `NEXT_PUBLIC_SSE_BASE`。不要把未加访问控制的管理端口直接暴露到公网；远程使用时建议 SSH 隧道。
+
+### 常见问题
+
+- **安装时提示缺少 Docker / Docker 不可用**：启动 Docker Desktop/Engine，确保当前用户可执行 `docker info`；或改用 `ARTEX_PG_DSN` 指向已有 PostgreSQL。
+- **端口被占用**：设置 `ARTEX_HTTP_PORT`、`ARTEX_PROXY_PORT`、`ARTEX_DB_PORT` 为未占用端口后重跑；已有配置时脚本保留原 `config.json`（其中包含 DB 端口），如更改了数据库端口需手工同步配置文件，或换 `ARTEX_PG_CONTAINER`/清理测试容器后初始化。
+- **启动后 `/api/health` 200 但页面要求设置**：这是首次使用，访问 `/setup` 创建管理员；LLM 可在登录后配置。
+- **原生包找不到 ZAP/sqlmap/ffuf/nuclei**：原生 zip 有意不打包这些可选工具；请使用 Kali 工具链部署包或自行在容器中安装。
+- **Windows 脚本无法加载**：确认是 Windows 10/11 x64 与自带 Windows PowerShell；不要用 32 位 PowerShell 在 32 位进程下运行 `get.ps1`。`get.cmd` 会显示失败信息并暂停。
+- **macOS Gatekeeper 提示未验证开发者**：本版二进制未做 Apple 公证，按系统提示允许或自行从源码构建并签名。
+- **安装器更新后没有重启**：这是默认策略；设置 `ARTEX_RESTART=1` 再运行，或手动停止旧进程后重新运行安装器/启动脚本。
 
 ---
 
+## 八、系统技术架构
 
-
-## 开发
-
-### MCP 预设试用
-
-默认 Compose 只启动 ARTEX-Pro 和 PostgreSQL。ZAP 作为 ARTEX-Pro 容器内的进程运行，首次初始化后会在 MCP 页面显示，并向内置 Agent 提供工具。通用 MCP 管理仍可连接用户自行部署的外部服务。
-
-- **OWASP ZAP**：ZAP `2.17.0` 和 MCP Integration add-on `0.4.0` 随 ARTEX-Pro 镜像提供，并默认启动。需要节省本机资源时，可在 `.env` 中设 `ARTEX_ZAP_ENABLED=false`。
-- **Web/API 命令行工具**：镜像预装 ffuf `2.3.0` 和 sqlmap `1.10.11.9#dev`，Agent 在授权 Web/API 任务中通过 Bash 按需调用，不会作为常驻服务运行。ffuf 默认提供 `/opt/artex/wordlists/web-common.txt` 小型路径字典。sqlmap 随镜像保留完整源码、上游 `tamper/` 脚本与许可证；ARTEX-Pro 不默认启用绕过脚本，也不自动选择脚本。许可说明见 [第三方软件声明](THIRD_PARTY_NOTICES.md)。
-- **资源参考**：镜像较记录的工具拓展前基线增加约 `34.8 MiB`。断网临时容器中的单次峰值为 ffuf `27.8 MiB`、SQLMap `56.1 MiB`、Puppeteer Core + Chromium `215.2 MiB`，均包含各自运行时和测试 fixture，不是 ARTEX-Pro 常驻进程开销，也不能相加。最新一次无任务采样中 ARTEX-Pro 为 `515.8 MiB`、PostgreSQL 为 `773.2 MiB`；这是单点值，不代表持续空闲基线或峰值。
-- **候选工具评估**：Nuclei 和 Schemathesis 仅在隔离靶场中用于能力对照，未打包进 ARTEX-Pro 镜像，也不会由 ARTEX-Pro 自动启动。
-- **范围限制**：启用任务允许白名单时，ARTEX-Pro 会拦截资产绑定意图中的范围外资产；单用户本地部署不会在网络层限制 Bash/CLI 任意 URL。启动扫描前仍须核实授权目标和排除范围。
-- ZAP 的传统 Spider、被动扫描和主动扫描默认可用。AJAX Spider / Client Spider 的 Firefox 浏览器支持需要额外浏览器与驱动，当前默认镜像未包含；可用内置 Playwright MCP 探索现代 SPA。详见 [ZAP Selenium 文档](https://www.zaproxy.org/docs/desktop/addons/selenium/)。
-
-### 内置 Skill
-
-ARTEX-Pro 默认包含 Web、API、代码审查和内网测试工作流 Skill，无需单独安装。任务路由会区分 API 盘点与安全测试；Web/API 安全测试会调用 ZAP。内网/AD 流程可通过通用 MCP 配置接入外部目录分析服务；未接入时会继续执行其他可用检查。
-
-启用 Browser MCP 后可用于交互式页面操作；`playwright-cli` 随 ARTEX-Pro 镜像提供，用于可复现脚本和测试产物，同一操作不要重复启动两种浏览器入口。
-
-LLM 密钥仍需由使用者在系统设置中配置。不要提交 `.env`。
-
-### 手动漏洞复测
-
-任务详情的「复测」页签可分页选择本任务的漏洞、查看历次结论和证据，并手动发起复测。启动后保留当前页签，显示转圈图标和「复测中」；确认修复后同步更新漏洞状态。
-
-在漏洞列表每行操作区点击「复测」，或在漏洞详情的「漏洞复测」区域点击「发起复测」，填写可选的修复版本、测试条件或限制，系统会创建独立的复测 Agent 会话，启动后保留当前页面。列表的平铺、按任务分组和资产视图均支持该入口；复测运行时显示转圈图标和「复测中」，需要查看时点击进入对应会话，结束后恢复「复测」。复测无需重新启动原扫描任务，结论分为「仍可复现」「已修复」「无法确认」，每次的结论、证据和会话链接保存在漏洞详情中。
-
-新版后端首次启动会预置可编辑的「漏洞复测」（`retester`）Agent，可在 Agent 管理中配置提示词、LLM、运行预算和工具。默认使用其绑定的 LLM，未绑定则使用全局激活配置。复测会话成功完成且结论为「已修复」时，系统自动将漏洞处置状态改为「已修复」；执行中、失败、停止或其他结论保留原状态。原始证据和报告始终保留。也可在状态下拉菜单中手动选择「已修复」。同一漏洞正在复测时复用已有会话，停止、失败或服务重启后可重新发起。
-
-本版历史记录通过漏洞详情和会话查看，暂未纳入漏洞报告导出或任务归档包，也未自动关联流量包。演示模式只生成明确标注的模拟记录，不请求真实目标。
-
-### 本地运行与测试
-
-`./dev.sh` 使用 `8787` 和 `8788` 端口；若本地 Docker Compose 的 ARTEX-Pro 容器正在运行，先停止该服务，避免端口冲突。开发结束后再启动容器：
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.local.yml stop artex
-./dev.sh    # 后端(:8787) + 流量代理(:8788) + 前端 next dev(:5173) → http://localhost:5173
-# Ctrl-C 退出 ./dev.sh 后
-docker compose -f docker-compose.yml -f docker-compose.local.yml up -d artex
-```
-
-开发前端使用标准 `3000` 或 `5173` 端口时，SSE 默认直连 Go 后端 `:8787`，绕过 Next.js 对流式响应的缓冲。若 Next dev 使用其他端口，启动前设置 `NEXT_PUBLIC_SSE_BASE` 为后端基址。通过容器映射端口访问 ARTEX 时，SSE 默认走当前实例的同源地址。
-
-- 后端：`go run ./cmd/artex`（不带 `-tags embedui` 则不内嵌前端）
-- 前端：`cd web && npm run dev`（`/api` 反代到后端，带热更新）
-- ZAP 定向测试：
-
-  ```bash
-  go test ./cmd/artex -run 'Test(RedactingWriterRedactsSecretAcrossWrites|WriteZAPConfigIsPrivate|StartZAPRuntimeDisabledByDefault|StartZAPRuntimeRequiresKeyWhenEnabled)$' -count=1
-  ```
-
-- MCP 凭据与管理 API 定向测试：先将 `ARTEX_PG_DSN` 指向隔离的临时 PostgreSQL 测试库，再运行：
-
-  ```bash
-  ARTEX_PG_DSN='<隔离测试库 DSN>' go test ./server -run 'Test(MgmtAPI|ResolveMCPEnvWithLookup|ResolveMCPEnvWithLookupMissingSecret|ResolveMCPEnvWithLookupRejectsMalformedReference|ResolveMCPEnvKeepsReferenceOutOfStoredConfig|ConnectMCPHTTPResolvesSecretAsHeader)$' -count=1
-  ```
-
-  这些测试会读写 MCP 配置和测试表，不要连接正在使用的 ARTEX-Pro 数据库。未配置 DSN 时，依赖 PostgreSQL 的测试可能跳过。
-- 临时 PostgreSQL 测试库示例（仅监听本机；停止容器后测试数据随容器移除）：
-
-  ```bash
-  export ARTEX_TEST_PG_PASSWORD='<本机临时随机密码>'
-  docker run --rm -d --name artex-test-postgres \
-    -e POSTGRES_USER=artex_test \
-    -e POSTGRES_PASSWORD="$ARTEX_TEST_PG_PASSWORD" \
-    -e POSTGRES_DB=artex_test \
-    -p 127.0.0.1:15432:5432 postgres:17-alpine
-  until docker exec artex-test-postgres pg_isready -U artex_test -d artex_test >/dev/null 2>&1; do sleep 1; done
-  export ARTEX_PG_DSN="postgres://artex_test:${ARTEX_TEST_PG_PASSWORD}@127.0.0.1:15432/artex_test?sslmode=disable"
-  ```
-
-- MCP 管理页 Playwright 回归（API 使用 mock，不需要连接真实 ZAP）：
-
-  ```bash
-  cd web
-  npm ci
-  npx playwright install chromium
-  npm run test:e2e -- e2e/mcp-presets.spec.ts
-  ```
-
-- 全 Go 回归：`go test $(go list ./... | grep -v '/data/tasks/')`。本地 `data/tasks` 下忽略的历史 Go 文件不属于仓库测试包；上述命令会排除它们。2026-11-11 的历史回归曾报告 `agent.TestGraphOverviewExpandsAssociatedCompanyScope` 和 `server.TestFindingDeliveryReportIsolationAndEvidenceVersion` 失败，请以当前分支实际执行结果为准；相关复核记录见[评审索引](dev_docs/review/【待处理】README.md)。
-- Mock 预览（无后端）：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
-
-运行完成后移除一次性测试数据库：
-
-```bash
-docker stop artex-test-postgres
-unset ARTEX_PG_DSN ARTEX_TEST_PG_PASSWORD
-```
-
----
-
-## 系统技术架构
-
-ARTEX-Pro 是一套 **LLM 多 agent 驱动的自主渗透系统**：Go 单体后端（内嵌 Next.js 前端）+ PostgreSQL，agent 能力由 [`norma`](https://github.com/Autumn-27/norma) SDK 提供（`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`）。核心是**双图架构**，以及围绕它的两条自主性机制：**worker 间过程级信息交换**与 **planner 多轮共享 todolist 稳定攻击链路**。
-
-### 总体分层
-
-```mermaid
-flowchart TB
-  subgraph FE["前端 Next.js（go:embed 内嵌单二进制）"]
-    UI["仪表盘 · 任务 · 资产 · 覆盖图 · 流量 · 工作空间 · 系统配置"]
-  end
-  subgraph SRV["server（Go net/http）"]
-    API["REST /api/*　JWT 鉴权　SSE"]
-    ENG["engine 调度循环"]
-    MGR["Manager　任务/引擎/store 生命周期"]
-  end
-  subgraph AG["agent（norma SDK）"]
-    GO["goals　目标分解 + 提取范围"]
-    PL["planner　规划者（唯一意图生成者）"]
-    WK["worker　执行者 ×N"]
-    MA["mainagent　人在环路"]
-  end
-  subgraph DB["PostgreSQL"]
-    AGRAPH["资产图　assets / companies / task_scope"]
-    EGRAPH["探索图　exploration_nodes / anchors / activity"]
-  end
-  subgraph SUB["支撑子系统"]
-    PROXY["流量记录代理　MITM + CA 留痕"]
-    GUARD["guard / intercept　工具审批门"]
-    ENR["enrich　DNS / HTTP 异步补全"]
-    EXT["MCP · skills · memory · report"]
-  end
-
-  UI -->|HTTP| API
-  API --> MGR --> ENG
-  ENG --> PL
-  ENG --> WK
-  API --> MA
-  API --> GO
-  PL --> DB
-  WK --> DB
-  MA --> DB
-  GO --> DB
-  WK -->|"Bash / HTTP 全程留痕"| PROXY
-  WK --> GUARD
-  WK --> ENR
-  PL -.-> EXT
-  WK -.-> EXT
-  MA -.-> EXT
-```
+ARTEX-Pro 是 LLM 多 Agent 驱动的自主渗透系统：Go 单体后端（内嵌 Next.js 前端）+ PostgreSQL，Agent 能力由 `norma` SDK 提供。核心是**双图架构**：资产图记录“目标是什么”，探索图记录“思考与推进过程”。
 
 | 层 | 职责 |
 | --- | --- |
-| **前端** | Next.js 静态导出，`go:embed` 内嵌进单二进制；可视化任务/资产/探索链路/覆盖图，人在环路对话 |
-| **server** | `net/http` 路由 + JWT 鉴权 + SSE；`Manager` 托管任务、引擎、DB store 的生命周期 |
-| **engine** | 每任务一个 `plannerLoop` + N 个 worker goroutine；意图领取、超时/暂停/drain |
-| **agent** | goals / planner / worker / mainagent，`ToolSet` 把双图暴露成 LLM 工具 |
-| **db** | 双图的 Postgres 落地（pgx）；schema 随 `go:embed` 每次启动幂等建表 |
-| **支撑** | 记录型 MITM 代理、审批门、异步补全、MCP/技能/记忆/报告 |
+| 前端 | Next.js 静态导出，`go:embed` 内嵌单二进制；仪表盘、任务、探索链路、覆盖图、流量、会话与设置 |
+| server | REST `/api/*`、JWT 鉴权、SSE；Manager 管理任务、引擎与 DB store 生命周期 |
+| engine | 每任务一个 plannerLoop + N 个 worker goroutine；意图领取、超时、暂停与 drain |
+| agent | goals / planner / worker / mainagent 与自动辅助；ToolSet 暴露资产图、探索图与工具 |
+| db | PostgreSQL 双图持久化（pgx）；启动时幂等建表/迁移 |
+| 支撑 | 记录型 MITM 代理、DNS/HTTP 补全、MCP、Skills、记忆、漏洞复测、报告 |
 
-### 双图架构：探索图 + 资产图
+- **资产图（全局共享）**：`root_domain / subdomain / ip / service / app / endpoint` 等节点归属公司或任务，跨任务去重。
+- **探索图（每任务独立）**：`goal / intent / fact / finding / hint` 节点及 `spawns / derived_from / yields / proves` 等血缘边。
+- **锚点相连**：`exploration_anchors(node_id, asset_id)` 关联意图/事实/漏洞与资产，支撑覆盖图与反查。
+- **事件驱动闭环**：图变化唤醒 planner 派发意图 → worker 领意图用真实工具执行并写回资产/事实/漏洞 → 写回再次唤醒 planner，直到目标证明或完成。
+- **过程级信息交换**：worker 可通过 `search_all_worker_traces`、`list_worker_traces`、`get_worker_trace` 检索其他 work 的执行步骤，不必等观察写成正式事实。
+- **共享 todolist**：planner 每次唤醒是新会话，但按任务保存规划待办，使有依赖关系的多步攻击链循序推进。
 
-系统把「**目标是什么**」和「**测到了什么程度**」拆成两张相互独立、又通过锚点相连的图：
+本修改版在保留上述架构的基础上开放了执行约束并增加自动辅助层，详见 [自动辅助设计](dev_docs/dev/2026-12-17-自动攻击面与自动参谋.md)。原始开源架构来自上游 ARTEX-Pro/ARTEX。
 
-- **资产图（Asset Graph，全局共享）**：跨任务同一份的资产真值库。节点为 `root_domain / subdomain / ip / service / app / endpoint`，归属公司；域名→子域→服务→端点的父子关系与去重 key 全部由程序计算，agent 只提交原始信息。
-- **探索图（Exploration Graph，每任务独立）**：一次任务的“思考与推进”过程。节点为 `goal（目标）/ intent（意图）/ fact（事实）/ finding（漏洞）/ hint（提示）`，靠 `spawns / derived_from / yields / proves` 等边连成**血缘链**，回答“哪个方向派生自哪些事实、产出了什么”。
-- **两图靠锚点相连**：`exploration_anchors(node_id, asset_id)` 把意图/事实/漏洞锚定到具体资产上——于是既能从“探索方向”看它打的是哪些资产，也能从“某个资产”反查它在本任务被哪些意图测过、得出过哪些事实。这也支撑了**资产测试覆盖度**与**资产覆盖图**（范围内资产 + 已测高亮）。
+---
 
-```mermaid
-flowchart LR
-  subgraph EG["探索图（每任务独立 · 推进链）"]
-    direction TB
-    G["goal 目标"]
-    I1["intent 意图 A"]
-    F1["fact 事实"]
-    I2["intent 意图 B"]
-    FD["finding 漏洞"]
-    G -->|spawns| I1
-    I1 -->|yields| F1
-    F1 -->|derived_from| I2
-    I2 -->|proves| FD
-  end
-  subgraph AG["资产图（全局共享 · 真值库）"]
-    direction TB
-    RD["root_domain"]
-    SD["subdomain"]
-    SV["service"]
-    EP["endpoint"]
-    RD --> SD --> SV --> EP
-  end
-  I1 -. anchor .-> SD
-  F1 -. anchor .-> SV
-  I2 -. anchor .-> EP
-  FD -. anchor .-> EP
-```
+## 九、验证状态与已知限制
 
-> 分工：**planner** 读探索图态势、判目标、只在有未覆盖的新方向时派**意图**进 frontier；**worker** 领**一条意图**、用真实工具执行、把新资产/事实/漏洞写回两图后即停。资产图是共享事实，探索图是每任务的推进链。
+本地与 Kali 实测范围（2026-12-17 至 2026-12-18）：
 
-### 引擎与意图生命周期（一次探索的闭环）
+- **Linux x64 `get.sh`**：在 Kali 上完成 Release 下载、SHA-256 校验、解压安装、随机生成 `config.json`（0600）、自动启动本地 PostgreSQL 容器、健康检查 `{"ok":true,"service":"artex","version":"0.3.20-huocai.1"}`；已验证二次运行保留配置并启动。
+- **Windows x64 `get.ps1`**：在 Windows PowerShell 5.1 解析通过，并在本地 HTTP Release 镜像上实测下载、校验、解压、`ARTEX_NO_START=1` 与外部 DSN 分支；未在自动化环境中启动 Docker Desktop 执行完整数据库容器路径，原生 `artex.exe` 已确认可运行。`get.cmd` 为包装脚本，未做双击交互自动化测试。
+- **macOS / Linux arm64 原生包**：已在 Kali 上交叉编译并确认 Mach-O/ELF 目标架构正确并生成校验值；本环境没有 macOS 与 arm64 实机，未执行运行时测试。
+- **容器工具链**：`Dockerfile.kali` 在 Kali 上实际构建成功；容器内确认 OpenJDK 17、ZAP 2.17 + MCP 0.5.0、sqlmap、ffuf、nuclei 可运行，ARTEX 启动日志显示发现 17 个 ZAP MCP 工具；曾对本地 `/api/health` 执行 ffuf/sqlmap 冒烟请求。未在无网络干净环境重跑 `install-kali.sh` 的首次联网依赖安装全流程。
+- **测试覆盖限制**：Agent 单元测试覆盖自动辅助配额与截断等；未使用真实 LLM 对完整自动渗透任务做端到端基准。完整性能、长期稳定性和全部上游历史回归不在本次发布验证范围。
 
-引擎是**事件驱动**的闭环：图一变就唤醒 planner，planner 派意图，worker 领意图执行并写回，写回又触发下一轮——直到目标被证明（`prove_goal`）。
+---
 
-```mermaid
-sequenceDiagram
-  autonumber
-  participant EV as 图变更 debounce
-  participant P as planner
-  participant FR as frontier 意图队列
-  participant W as worker
-  participant PX as 记录代理
-  participant DB as 双图 + activity
+## 十、项目来源、许可与安全使用
 
-  EV-->>P: 唤醒
-  P->>DB: 读态势(graph_overview 预取 + coverage/scope)
-  P->>FR: 派 0..N 个意图(带 asset_ids)
-  Note over P,FR: 大多数唤醒派 0 个——无新方向即结束
-  W->>FR: claimNext 领一条意图
-  W->>DB: 取意图 asset_ids 的原始资产作为初始信息
-  W->>PX: 真实工具执行(Kali / Bash / HTTP)
-  PX-->>W: 响应(全程留痕 + CA 验证)
-  W->>DB: 写回 fact / asset / finding + 每步 activity
-  DB-->>EV: 图变更
-  EV-->>P: 再次唤醒(闭环)
-```
-
-### worker 间的过程级信息交换
-
-一次深入的探索里，很多有价值的观察（某个报错、某段响应、某个隐藏参数）出现在一个 worker 的**执行过程**中，却未必被写成正式 fact。为避免重复劳动、让链路上的 worker 能站在彼此的肩膀上，worker 具备**跨 work 检索过程**的能力：
-
-- `search_all_worker_traces(q)`：在**本任务其他 work 的执行过程**里按关键字检索（自动排除自己这条意图的步骤），命中项带 `intent_id`；
-- `list_worker_traces` / `get_worker_trace(intent_id, step_ids=[…])`：先看有哪些 work 跑过，再取某个 work 具体几步的完整内容做细节交换。
-
-这样即便探索图上还没有对应的 fact，后续 worker 也能复用他人过程中的观察——**信息在 worker 之间以“执行过程”为粒度流动**，而边界不变（每个 worker 仍只做自己领到的那条意图）。
-
-```mermaid
-flowchart LR
-  WA["worker A（意图 #12）"] -->|"每步 activity"| ACT[("探索图 · activity 过程库")]
-  WB["worker B（意图 #34）"] -->|"每步 activity"| ACT
-  WC["worker C（意图 #56）"] ==>|"1) search_all_worker_traces(q)"| ACT
-  ACT ==>|"2) 命中 A/B 的步骤（排除自己）"| WC
-  WC ==>|"3) get_worker_trace(id, step_ids)"| ACT
-  ACT ==>|"4) 返回完整过程内容"| WC
-```
-
-### planner 多轮共享 todolist → 稳定的攻击链路
-
-真实攻击链往往是**有前后依赖的多步序列**（如：发现注入点 → 拿到凭据 → 横向 → 提权），一次性把这些并行派下去只会乱套。planner 因此持有一份**按任务保留、跨唤醒共享的规划待办（todolist）**：
-
-- planner 是事件驱动的——图一变就被唤醒，但**每次唤醒是全新会话**；共享的 todolist 让它把一条串行利用链**记录一次**、然后在后续多轮里**按依赖逐步派意图**，而不是把整条链在一轮里全部前置展开；
-- 每轮只对「前置步骤已完成、其依赖的 fact 已存在」的下一步派意图，并随进展更新清单（把已被 fact 满足的步骤标完成）。
-
-```mermaid
-flowchart TB
-  subgraph TODO["共享 todolist（按任务保留 · 跨唤醒常驻）"]
-    direction LR
-    T1["1 注入点　[已完成]"]
-    T2["2 取凭据　[进行中]"]
-    T3["3 横向　[待前置]"]
-    T4["4 提权　[待前置]"]
-    T1 -.前置满足.-> T2 -.-> T3 -.-> T4
-  end
-  R1["第 1 轮唤醒　派意图①"] --> T1
-  R2["第 2 轮（①产出 fact）　派意图②"] --> T2
-  R3["第 3 轮（②产出 fact）　派意图③"] --> T3
-```
-
-于是攻击链在“事件驱动 + 无状态会话”的环境下依然**稳定推进、不重复、不错序**——这是 ARTEX-Pro 能自主走完多步利用链的关键。
-
-
-## 许可与免责声明
-
-### 开源协议
-
-ARTEX-Pro 是 ARTEX 的修改版本。根目录 [LICENSE](LICENSE) 收录 GNU Affero General Public License v3.0（AGPL-3.0）完整条款；项目来源、修改日期和许可说明见 [NOTICE.md](NOTICE.md)。仓库保留了 [web/LICENSE](web/LICENSE) 中的 MIT 许可文本及版权声明。
-
-`web/LICENSE` 没有列出具体覆盖文件。本仓库不据此宣称整个 `web/` 目录或全仓库均受该 MIT 文本许可；使用、修改或分发时，应按相关材料实际附带的版权与许可声明核对适用条款。
-
-> **重要提示**：开源协议本身不限制软件的使用用途。以下的「使用限制」与「免责声明」是作者对使用者的额外约定与郑重声明，请务必遵守。
-
-**ARTEX-Pro 面向渗透测试、红队演练、代码研究和技术验证，支持对客户或自有资产开展授权测试。**
-
-### 允许使用范围
-
-- 可用于阅读、学习与研究本项目源码，以及进行技术原理验证；
-- 可根据用户提供的目标和项目要求开展渗透测试与红队演练；
-- 测试范围和操作要求由用户根据项目要求确定；可通过任务约束向 Agent 提供上下文，并由已配置的拦截规则匹配工具调用。
-
-### 禁止事项
-
-- **严禁对未授权目标、授权范围以外目标、测试窗口以外目标或授权未包含的操作类型进行测试**；
-- 严禁超出约定范围的扫描、探测、利用或攻击；
-- 严禁将本工具用于非法入侵、勒索或其他犯罪活动；
-- 严禁利用本工具从事违反所在国家/地区法律法规的行为。
-
-### 合规责任
-
-使用者须自行遵守所在国家/地区关于网络安全、数据保护与计算机犯罪的全部法律法规（在中国大陆包括但不限于《网络安全法》《数据安全法》《个人信息保护法》及相关司法解释）。**因使用本工具产生的一切法律责任与后果，均由使用者自行承担。**
-
-### 免责声明
-
-本项目按“现状（AS IS）”提供，不附带任何明示或默示的担保。作者及贡献者不对使用本工具（无论使用方式是否得当）所导致的任何直接或间接损失、数据丢失、系统损坏或法律纠纷承担责任。**下载、安装或使用本项目，即表示你已阅读、理解并同意上述全部条款。**
+- **上游**：[wpsec/ARTEX-Pro](https://github.com/wpsec/ARTEX-Pro)，其源自 Autumn-27 创建的原始 ARTEX；修改版维护者：huocai250。
+- **许可**：根目录 [LICENSE](LICENSE) 为 GNU Affero General Public License v3.0（AGPL-3.0）；`web/LICENSE` 保留 MIT 许可及原版权声明，适用范围说明见 [NOTICE.md](NOTICE.md)。第三方工具与许可证信息见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。再分发修改版时请遵守相应许可证并保留原版权与声明。
+- **安全使用**：仅对您拥有或已获得明确书面授权的系统与数据执行测试；不得用于未授权入侵、窃取数据、破坏系统或规避法律。用户应对目标范围、工具参数、自动化动作及使用后果自行负责。本修改版弱化了软件内的审批/拦截保护，请将实例部署在可信网络、设置强管理员密码、限制访问并自行做好备份。
+- **免责声明**：本项目按“现状（AS IS）”提供，不附带任何明示或默示担保。作者及贡献者不对使用或滥用本软件造成的直接或间接损失、数据丢失、系统损坏或法律后果承担责任。下载、安装或使用即表示您已理解并同意上述说明。

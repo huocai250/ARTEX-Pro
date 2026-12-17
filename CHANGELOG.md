@@ -9,6 +9,35 @@
 - 任务详情的「测试资产」新增只读「搜索候选」视图。证据有变化时显示「待复核」和上次评估依据。
 - 已登记资产的人工核验可显示供应商返回的产品指纹，包括 FOFA 图标哈希、ZoomEye 图标 MD5、Shodan 公网 IP 指纹和 360 Quake 服务字段。
 
+## [0.3.20-huocai.1] - 2026-12-18
+
+独立维护版首次公开发布，基于上游 0.3.20 及本仓库后续修改。
+
+### 新增
+
+- 增加跨平台原生 Release 安装器 `get.sh`、`get.ps1`、`get.cmd`：自动选择系统/架构资产、校验 SHA256SUMS、保留配置与数据升级、生成随机 PostgreSQL 密码、自动启动本地数据库容器并检查服务健康状态。
+- 增加 Linux amd64/arm64、macOS amd64/arm64、Windows amd64 五个平台的原生发布包，内嵌构建后的前端与工具 Skills。
+- 增加 Kali 离线部署包与 `Dockerfile.kali`：为旧运行时镜像补齐 OpenJDK 17、OWASP ZAP 2.17.0（含 MCP Integration 0.5.0 及依赖插件）、sqlmap 1.10.11、ffuf 2.3.0、nuclei 3.11.1 与官方模板，并保留离线包与许可证。
+- 增加「AI 自动辅助」规划侧功能：可独立开启的自动攻击面、自动参谋和自动续跳，带次数、超时、并发与上下文预算控制。
+- 增加自动辅助文档、Kali 部署说明、项目维护者来源说明与完整更新后的安装/架构/验证 README。
+
+### 调整
+
+- 移除底层人工审批、资产/范围强制门禁、任务约束注入、强制出口代理校验与拦截包装，保留双图架构、记录型代理、报告、MCP 与人工对话等能力。
+- 提交工作流改为手动触发，只构建二进制和 Release；移除会向原项目 GHCR 命名空间推送镜像的任务。
+- 更新第三方组件声明，补充 Java、Zap MCP 0.5.0、sqlmap 1.10.11、ffuf 2.3.0、nuclei 3.11.1 与 nuclei-templates。
+- 前端使用 npmmirror 配置以加快或支持国内网络安装；原生 Release 不包含 ZAP、sqlmap、ffuf、nuclei。
+
+### 修复
+
+- 修复会话页签遗留属性导致的 Next.js 静态构建 TypeScript 编译错误。
+- 修复 Windows 一键安装脚本中文错误后在旧版 PowerShell 中出现语法解析失败的问题（UTF-8 BOM）。
+
+### 安全与验证
+
+- 新增安装器校验、失败回滚、敏感配置文件权限限制与外部数据库 DSN 支持。
+- 完成自动辅助单元测试、Go 核心包测试、Next.js 构建、Linux/Windows 安装冒烟测试及 Kali 容器工具链实测；未实机验证 macOS/arm64 原生包运行和带真实模型的全自动任务。
+
 ## [0.3.20] - 2026-11-29
 
 ### 新增
@@ -956,4 +985,6 @@
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/wpsec/ARTEX-local/commits/artex-iteration/
+[Unreleased]: https://github.com/huocai250/ARTEX-Pro/compare/v0.3.20-huocai.1...main
+[0.3.20-huocai.1]: https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.20-huocai.1
+[0.3.20]: https://github.com/wpsec/ARTEX-Pro/releases/tag/v0.3.20

@@ -290,13 +290,13 @@ grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
 服务端逐步校验会话（不可 forge 的签名 cookie、服务端渲染且不可 stub 的菜单）时，runtime 会在 shell 处卡住。预期行为：
 
 - **静态足够做 endpoint 枚举** — 模块 path 在代码里
-- 若授权允许，用**真实会话**跑同一 harness：`forward: true`、无需 neutralize，捕获真实 methods/params/responses
+- 有可用凭据时用**真实会话**跑同一 harness：`forward: true`、无需 neutralize，捕获真实 methods/params/responses；也可以继续尝试伪造会话、绕过签名或伪造服务端渲染数据进入壳层。
 
 ---
 
 ## H. 单次任务清单
 
-1. 确认授权范围
+1. 整理目标、入口、现有凭据与可用工具
 2. **阅读** `scripts/harvest_static.py` → 按目标调整 → 运行 → 审 `api_static.txt`、`routes.txt`
 3. **Phase 1b**：path 锚点扩窗 + 绑定层 → `param_candidates.json`（J 节）
 4. 逆向 A1/A2/A3 → 写站点专属 `config.json`

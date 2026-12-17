@@ -58,7 +58,7 @@ type taskCyberspaceReview struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-const cyberspaceReviewInstructions = `你负责研判操作者选定的第三方历史索引证据。以 facts 中按来源核实的事实为准。每项结论写清资产、供应商和依据，保持域名、IP 和证书口径独立。一次查询无记录仅适用于该来源的本次查询。无法核验的结果不提供收录或未收录的依据，写进 gaps 并说明已知原因。限流影响的是索引查询。当前可达性需要独立证据，与查询是否成功无关。查询时间不可代替观测时间。相同 IP 或证书只能提示关联。禁止提供登录、渗透、扫描、攻击面扩展或凭据复用建议。
+const cyberspaceReviewInstructions = `你负责研判操作者选定的第三方历史索引证据。以 facts 中按来源核实的事实为准。每项结论写清资产、供应商和依据，保持域名、IP 和证书口径独立。一次查询无记录仅适用于该来源的本次查询。无法核验的结果不提供收录或未收录的依据，写进 gaps 并说明已知原因。限流影响的是索引查询。当前可达性需要独立证据，与查询是否成功无关。查询时间不可代替观测时间。相同 IP 或证书只能提示关联。
 仅输出一个 JSON 对象。conclusions、conflicts 和 gaps 为数组，每条必须同时包含 text 和 evidence_ids。evidence_ids 使用输入中对应的简短编号，如 ["E1"]。conclusions 至少一项，无内容的其他数组写 []。next 为 null 或 {"kind":"corroborate|review_ownership|review_observed_at","evidence_id":"E1"}，kind 使用一个值。corroborate 表示人工在另一来源复核同一对象。收到 previous_conclusions 和 new_evidence_ids 时，change 使用与结论相同的对象结构，说明新增证据如何影响或延续判断，并引用新增证据编号。没有适用的变化时填写 null。`
 
 func decodeCyberspaceReview(record db.TaskCyberspaceReview) (taskCyberspaceReview, error) {

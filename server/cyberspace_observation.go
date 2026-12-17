@@ -90,16 +90,6 @@ func (s *Server) lookupCyberspaceAsset(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "当前任务未选择该搜索引擎")
 		return
 	}
-	hits, err := c.db.Assets().CheckAssetsIntercept(asset.taskID, []int64{asset.id})
-	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "无法检查资产拦截规则")
-		return
-	}
-	if len(hits) != 0 {
-		writeErr(w, http.StatusForbidden, "当前资产受拦截规则限制")
-		return
-	}
-
 	c.mu.Lock()
 	config, _, err := c.read(provider.id)
 	if err != nil {

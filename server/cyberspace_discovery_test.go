@@ -348,9 +348,7 @@ func TestDiscoverTaskAttackSurfaceIntegration(t *testing.T) {
 	}
 
 	created, err := pg.CreateTaskWithOptions("测试 "+cyberspaceFixtureDomain, "目标说明 other.net", db.TaskCreateOptions{
-		CyberspaceProviderIDs:            []string{"fofa"},
-		CyberspaceAuthorizationConfirmed: true,
-		CyberspaceAuthorizationScopes:    []string{cyberspaceFixtureDomain},
+		CyberspaceProviderIDs: []string{"fofa"},
 	})
 	if err != nil {
 		t.Fatal("create isolated discovery task failed")
@@ -360,9 +358,6 @@ func TestDiscoverTaskAttackSurfaceIntegration(t *testing.T) {
 			t.Errorf("delete isolated discovery task: %v", err)
 		}
 	})
-	if _, err := pg.Assets().CreateTaskInterceptRule(created.ID, "block", "exact_domain", "blocked."+cyberspaceFixtureDomain, "fixture rule", true); err != nil {
-		t.Fatalf("create discovery block rule failed: %v", err)
-	}
 
 	search := newCyberspaceSearch(pg, t.TempDir())
 	config, err := search.updatedConfig("fofa", cyberspaceConfig{}, cyberspaceConfigUpdate{Enabled: true, APIKey: "synthetic-api-key"})
@@ -502,8 +497,8 @@ WHERE exploration_id=$1 AND kind='intent' AND payload->>'source'='cyberspace_sea
 		requestKinds["ip,domain,title,port,protocol,server,org,asn"] == 0 {
 		t.Fatalf("unexpected FOFA discovery request mix: %v", requestKinds)
 	}
-	if summary.CandidatesSaved == 0 || summary.AutoScheduled == 0 || summary.PendingCandidates == 0 {
-		t.Fatalf("discovery summary = %+v, want both automatic and pending candidates", summary)
+	if summary.CandidatesSaved == 0 || summary.AutoScheduled == 0 || summary.TotalCandidates < summary.CandidatesSaved {
+		t.Fatalf("discovery summary = %+v, want candidates saved and automatically scheduled", summary)
 	}
 	candidateListResult, err := candidateListTool.Call(workerCtx, json.RawMessage(`{"limit":50}`), nil)
 	if err != nil || candidateListResult.IsError {
@@ -537,12 +532,12 @@ JOIN exploration_anchors anchor ON anchor.node_id=node.id
 	WHERE task_id=$1 AND domain=$2`, created.ID, "blocked."+cyberspaceFixtureDomain).Scan(&blockedHandlingStatus, &blockedReason); err != nil {
 		t.Fatal("read blocked candidate state failed")
 	}
-	if blockedHandlingStatus != "pending" || !strings.Contains(blockedReason, "拦截规则") {
-		t.Fatalf("blocked candidate state=%q reason=%q, want pending interception review", blockedHandlingStatus, blockedReason)
+	if blockedHandlingStatus != "auto_accepted" || !strings.Contains(blockedReason, "自动加入测试") {
+		t.Fatalf("same-root candidate state=%q reason=%q, want auto_accepted", blockedHandlingStatus, blockedReason)
 	}
-	_, pendingBefore, err := pg.ListTaskCyberspaceCandidates(t.Context(), created.ID, 1, 0)
-	if err != nil || pendingBefore != summary.PendingCandidates {
-		t.Fatalf("pending candidates=%d summary=%d err=%v", pendingBefore, summary.PendingCandidates, err)
+	_, totalBefore, err := pg.ListTaskCyberspaceCandidates(t.Context(), created.ID, 1, 0)
+	if err != nil || totalBefore != summary.TotalCandidates {
+		t.Fatalf("total candidates=%d summary=%d err=%v", totalBefore, summary.TotalCandidates, err)
 	}
 	repeated := server.discoverTaskAttackSurface(t.Context(), task)
 	if repeated.CandidatesSaved == 0 {
@@ -558,9 +553,9 @@ JOIN exploration_anchors anchor ON anchor.node_id=node.id
 	if bIntentCount != 1 {
 		t.Fatalf("same-root automatic candidate intents after repeat = %d, want 1", bIntentCount)
 	}
-	_, pendingAfter, err := pg.ListTaskCyberspaceCandidates(t.Context(), created.ID, 1, 0)
-	if err != nil || pendingAfter != pendingBefore {
-		t.Fatalf("repeated discovery pending candidates=%d, want %d; err=%v", pendingAfter, pendingBefore, err)
+	_, totalAfter, err := pg.ListTaskCyberspaceCandidates(t.Context(), created.ID, 1, 0)
+	if err != nil || totalAfter != totalBefore {
+		t.Fatalf("repeated discovery total candidates=%d, want %d; err=%v", totalAfter, totalBefore, err)
 	}
 	workerScheduleResult, err := reviewTool.Call(workerCtx, json.RawMessage(`{"reviews":[{"candidate_id":"`+uuid.NewString()+`","priority":"high","assessment":"Worker 不能安排测试。","schedule":true}]}`), nil)
 	if err != nil || !workerScheduleResult.IsError {

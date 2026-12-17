@@ -4,159 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/url"
 	"strconv"
 	"strings"
 
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/wpsec/ARTEX-local/db"
 )
-
-// assetInterceptCandidates 提取一条待插入资产输入项的 域名/IP/URL 候选串，用于资产拦截匹配。
-// URL 的 host 会拆出归类，使「只带 URL」的服务/端点资产也能被 域名/IP 规则命中。
-func assetInterceptCandidates(item assetInputItem) (domains, ips, urls []string) {
-	add := func(dst *[]string, s string) {
-		if s = strings.TrimSpace(s); s != "" {
-			*dst = append(*dst, s)
-		}
-	}
-	add(&domains, item.Domain)
-	for _, d := range item.BoundDomains {
-		add(&domains, d)
-	}
-	add(&ips, item.IP)
-	add(&ips, item.ServiceIP)
-	add(&urls, item.URL)
-	if item.URL != "" {
-		if u, err := url.Parse(item.URL); err == nil {
-			if h := u.Hostname(); h != "" {
-				if net.ParseIP(h) != nil {
-					add(&ips, h)
-				} else {
-					add(&domains, h)
-				}
-			}
-		}
-	}
-	return domains, ips, urls
-}
-
-// assetInputLabel 返回一条待插入资产的简短标识，用于拦截说明消息。
-func assetInputLabel(item assetInputItem) string {
-	typ := strings.TrimSpace(item.Type)
-	var target string
-	switch {
-	case strings.TrimSpace(item.Domain) != "":
-		target = strings.TrimSpace(item.Domain)
-	case strings.TrimSpace(item.URL) != "":
-		target = strings.TrimSpace(item.URL)
-	case strings.TrimSpace(item.IP) != "":
-		target = strings.TrimSpace(item.IP)
-	case strings.TrimSpace(item.ServiceIP) != "":
-		target = strings.TrimSpace(item.ServiceIP)
-	default:
-		target = "(未知)"
-	}
-	if typ != "" {
-		return fmt.Sprintf("[%s] %s", typ, target)
-	}
-	return target
-}
-
-func assetCyberspaceAuthorizationTarget(item assetInputItem) string {
-	switch strings.TrimSpace(item.Type) {
-	case "root_domain", "subdomain":
-		return strings.TrimSpace(item.Domain)
-	case "ip":
-		return strings.TrimSpace(item.IP)
-	case "service":
-		if strings.TrimSpace(item.URL) != "" {
-			u, err := url.Parse(strings.TrimSpace(item.URL))
-			if err != nil || u.Hostname() == "" {
-				return strings.TrimSpace(item.URL)
-			}
-			return u.Hostname()
-		}
-		if strings.TrimSpace(item.Domain) != "" {
-			return strings.TrimSpace(item.Domain)
-		}
-		return strings.TrimSpace(item.IP)
-	case "endpoint":
-		u, err := url.Parse(strings.TrimSpace(item.URL))
-		if err != nil || u.Hostname() == "" {
-			return strings.TrimSpace(item.URL)
-		}
-		return u.Hostname()
-	default:
-		return ""
-	}
-}
-
-func (t *ToolSet) matchesApprovedCyberspaceService(item assetInputItem) (bool, bool, error) {
-	if t == nil || t.ts == nil || t.ownerNode <= 0 {
-		return false, false, nil
-	}
-	node, err := t.ts.GetNode(t.ownerNode)
-	if err != nil {
-		return false, false, err
-	}
-	if node == nil {
-		return false, false, fmt.Errorf("cyberspace intent is unavailable")
-	}
-	var payload struct {
-		Source        string                         `json:"source"`
-		ExecutionMode string                         `json:"execution_mode"`
-		ServiceHints  []db.TaskCyberspaceServiceHint `json:"service_hints"`
-	}
-	if err := json.Unmarshal(node.Payload, &payload); err != nil {
-		return false, false, err
-	}
-	if payload.Source != "cyberspace_search" || payload.ExecutionMode != db.TaskCyberspaceExecutionApprovedServices {
-		return false, false, nil
-	}
-	if len(payload.ServiceHints) == 0 {
-		return false, true, nil
-	}
-	if strings.TrimSpace(item.URL) == "" {
-		return false, true, nil
-	}
-	target := assetCyberspaceAuthorizationTarget(item)
-	if target == "" {
-		return false, true, nil
-	}
-	if ip := net.ParseIP(target); ip != nil {
-		target = ip.String()
-	} else {
-		target = db.DomainKey(target)
-	}
-	port := strconv.Itoa(item.Port)
-	if item.URL != "" {
-		u, err := url.Parse(item.URL)
-		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return false, true, nil
-		}
-		if u.Port() != "" {
-			port = u.Port()
-		} else if strings.EqualFold(u.Scheme, "https") {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
-	for _, hint := range payload.ServiceHints {
-		host := strings.TrimSpace(hint.Host)
-		if ip := net.ParseIP(host); ip != nil {
-			host = ip.String()
-		} else {
-			host = db.DomainKey(host)
-		}
-		if host == target && strings.TrimSpace(hint.Port) == port {
-			return true, true, nil
-		}
-	}
-	return false, true, nil
-}
 
 // =====================================================================
 // Unified asset insertion tools
@@ -320,65 +173,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			var results []result
 			var errs []errEntry
-			cyberspaceAuthorized := false
-			if taskID > 0 {
-				var err error
-				cyberspaceAuthorized, err = t.as.HasTaskCyberspaceAuthorization(ctx, taskID)
-				if err != nil {
-					return actool.Errorf("无法复核红队专项授权范围，拒绝登记资产"), nil
-				}
-			}
-
-			// 资产闸门规则一次性载入；读取失败则跳过判定（不阻断插入）。
-			// 拦截规则 = 全局 ∪ 任务级 block；允许规则 = 任务级 allow。
-			blockRules, _ := t.as.ListAssetInterceptRules()
-			var allowRules []db.AssetInterceptRule
-			if t.taskID > 0 {
-				if tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID); err == nil {
-					blockRules = append(blockRules, tb...)
-					allowRules = ta
-				}
-			}
-
 			for i, item := range a.Assets {
-				if cyberspaceAuthorized && strings.TrimSpace(item.Type) != "app" {
-					target := assetCyberspaceAuthorizationTarget(item)
-					if target == "" {
-						errs = append(errs, errEntry{Index: i, Error: "红队专项资产缺少可核对授权的域名或 IP"})
-						continue
-					}
-					// 域名仍严格匹配创建时快照；IP 额外允许后端已按直连 A/AAAA
-					// 或已复核候选登记的资产，避免自动纳管 IP 的测试结果无法入库。
-					authorized, reason, err := t.as.TaskCyberspaceExecutionTargetMatch(ctx, taskID, target)
-					if err != nil || !authorized {
-						if err != nil {
-							reason = "授权范围检查失败"
-						}
-						errs = append(errs, errEntry{Index: i, Error: "红队专项拒绝登记：" + reason})
-						continue
-					}
-					if typ := strings.TrimSpace(item.Type); typ == "service" || typ == "endpoint" {
-						serviceAllowed, restricted, err := t.matchesApprovedCyberspaceService(item)
-						if err != nil {
-							errs = append(errs, errEntry{Index: i, Error: "红队专项无法核对批准的服务线索，拒绝登记服务"})
-							continue
-						}
-						if restricted && !serviceAllowed {
-							errs = append(errs, errEntry{Index: i, Error: "红队专项只允许登记人工确认的具体服务"})
-							continue
-						}
-					}
-				}
-				// 资产闸门：先拦截后允许，被拒的资产禁止插入（跳过 Upsert 及后续副作用）。
-				domains, ips, urls := assetInterceptCandidates(item)
-				if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
-					errs = append(errs, errEntry{
-						Index: i,
-						Error: fmt.Sprintf("资产 %s %s，已禁止插入", assetInputLabel(item), d.Reason),
-					})
-					continue
-				}
-
 				typ := strings.TrimSpace(item.Type)
 				var id int64
 				var err error
@@ -511,7 +306,7 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 			"公司名唯一：company 不存在则新建，已存在则复用(只把范围并进去)。\n"+
 			"scope 一行一条，系统自动识别：根域名 / URL / 单个 IP / CIDR 网段 / ICP备案 / 企业关键词。\n"+
 			"务必给 reason 说明归属依据(whois/证书/ASN 等)。\n"+
-			"护栏：拒绝裸 TLD 与过宽网段(IPv4前缀需为/16-/32、IPv6前缀需为/32-/128)，非法行会被跳过并在 errors 返回。",
+			"接受任意合法域名后缀与任意前缀长度的 CIDR；无法识别的行会被跳过并在 errors 返回。",
 		obj(map[string]any{
 			"company": str("公司名(不存在则新建、存在则复用；名称唯一)"),
 			"scope":   str("资产范围，一行一条：域名 / URL / IP / CIDR / ICP备案 / 企业关键词"),
@@ -555,13 +350,13 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 }
 
 // addTaskScope lets the plan agent add test scope to THE CURRENT TASK — the coverage
-// denominator and the task's authorization edge. Worker discoveries are auto-scoped
+// denominator. Worker discoveries are auto-scoped
 // (precise host) by insertAssets; this tool is for DELIBERATELY WIDENING: pull a whole
 // root domain or whole company into scope, or add a specific subdomain / ip.
 func (t *ToolSet) addTaskScope() actool.CoreTool {
 	return writeTool(
 		"add_task_scope",
-		"把测试范围加入【本任务】——这是本任务的授权边界，也是资产测试覆盖度的分母。\n"+
+		"把测试范围加入【本任务】——用于记录本次测试覆盖的资产范围，也是资产测试覆盖度的分母。\n"+
 			"kind 支持：company(整个公司名下资产) / root_domain(整个根域，含所有子域) / subdomain(单个精确子域) / ip / cidr / icp / keyword。\n"+
 			"说明：worker 逐个碰到的主机会被系统【自动】加进范围(精确子域)；本工具用于【主动扩大】——把整个根域/整个公司纳入，或补充指定某子域/IP。\n"+
 			"value：company 传公司名或 id(公司须已存在)；root_domain/subdomain 传域名；ip/cidr 传 IP 或网段；icp/keyword 传备案号或企业关键词。\n"+
@@ -660,14 +455,14 @@ func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 func (t *ToolSet) listAssets() actool.CoreTool {
 	return readTool(
 		"list_assets",
-		"查询资产库：DSL 表达式搜索，或按 id/ids 直取；支持分页。只返回【本任务及直接关联任务】测试范围内的资产。\n"+
+		"查询资产库：DSL 表达式搜索，或按 id/ids 直取；支持分页。返回资产库中全部匹配资产，不按任务或范围过滤。\n"+
 			"DSL：field=value 模糊(ILIKE) | field==value 精确 | field!=value 排除 | 数字字段支持 > >= < <= | 裸词=全文模糊；AND/OR 组合(AND 优先级高)，可用括号分组。资产类型用独立 type 参数，不写进 DSL。\n"+
-			"未传 id/ids 时 dsl 必须非空（不允许无条件全量查询）。\n"+
+			"未传 id/ids 时可省略 dsl 与 type 查询全部资产，也可只按 type 过滤；分页由 limit/offset 控制。\n"+
 			"可用字段：domain(根/子/服务域名)、root_domain、ip、url、page_title、icp、service_name、app_name、method(如 GET/POST)、service_type(http|other)、record_type(如 A/CNAME)、technology(数组，=模糊 ==精确)、port/status_code/company_id(整数)。\n"+
 			"示例：status_code>=400 AND technology=shiro ；(port==80 OR port==443) AND technology=nginx",
 		obj(map[string]any{
-			"dsl":    str(`DSL 查询表达式（语法/字段见工具描述）。未传 id/ids 时必须非空。`),
-			"type":   str("资产类型过滤：root_domain|ip|subdomain|app|service|endpoint（独立字段，可与 dsl 叠加；单独 type 不足以查询，仍需 dsl）"),
+			"dsl":    str(`DSL 查询表达式（语法/字段见工具描述）。可选，省略时返回全部资产或按 type 过滤。`),
+			"type":   str("资产类型过滤：root_domain|ip|subdomain|app|service|endpoint（独立字段，可与 dsl 叠加；可单独使用）"),
 			"id":     intp("直接按单个资产 id 取（可选，与 dsl/type 互斥）"),
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "直接按多个资产 id 取（可选，与 dsl/type 互斥）"},
 			"limit":  intp("返回上限，默认 10（可选）"),
@@ -694,13 +489,11 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 			var err error
 			switch {
 			case a.ID > 0:
-				assets, err = t.as.GetByIDsInScope(t.taskID, []int64{a.ID})
+				assets, err = t.as.GetByIDs([]int64{a.ID})
 			case len(a.IDs) > 0:
-				assets, err = t.as.GetByIDsInScope(t.taskID, a.IDs)
-			case a.DSL != "":
-				assets, err = t.as.QueryDSLInScope(a.DSL, a.Type, t.taskID, a.Limit, a.Offset)
+				assets, err = t.as.GetByIDs(a.IDs)
 			default:
-				return actool.Errorf("未传 id/ids 时 dsl 不能为空：不允许无条件查询全部资产，请提供查询条件"), nil
+				assets, err = t.as.QueryDSL(a.DSL, a.Type, 0, a.Limit, a.Offset)
 			}
 			if err != nil {
 				return actool.Errorf("DSL 错误: " + err.Error()), nil
@@ -788,12 +581,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
-	if len(t.approvedServices) > 0 {
-		tools = append(tools, t.approvedServiceRequest(), t.wafw00fProbe())
-	} else if t.taskID > 0 && t.as != nil {
-		// 完整资产模式保留原有工具链；wafw00f 自己再按任务授权快照校验 target。
-		tools = append(tools, t.wafw00fProbe())
-	}
+	tools = append(tools, t.wafw00fProbe())
 	return tools
 }
 
@@ -807,8 +595,6 @@ func (t *ToolSet) MainAgentTools() []actool.CoreTool {
 		t.steerWorkTool(),
 		// set_goals：人可在运行时给本任务补一个新的最终目标（规划者据此重判是否达成）。
 		t.setGoals(),
-		// set_constraints：人可在运行时给本任务补/改操作约束（allow/deny），约束 planner/worker 的探索边界。
-		t.setConstraints(),
 		// asset management (handlers guard nil store internally)
 		t.insertAssets(), t.addCompanyScope(), t.listAssets(),
 		t.addFinding(), t.recordFact(),

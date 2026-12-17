@@ -112,19 +112,14 @@ func (c *cyberspaceSearch) readTaskPreviewAsset(ctx context.Context, taskID, ass
 	}
 	asset := cyberspaceTaskAsset{taskID: taskID, id: assetID}
 	var assetType, rawDomain, rawIP string
-	var manualScope bool
 	var providerIDs []byte
 	err := c.db.QueryRowContext(ctx, `
-SELECT asset.type, COALESCE(asset.domain, ''), COALESCE(asset.ip, ''), array_to_json(task.cyberspace_provider_ids), EXISTS (
-	SELECT 1 FROM task_scope scope
-	WHERE scope.task_id = task.id AND scope.source = 'manual'
-	  AND scope.kind IN ('root_domain', 'subdomain') AND scope.domain = asset.domain
-)
+SELECT asset.type, COALESCE(asset.domain, ''), COALESCE(asset.ip, ''), array_to_json(task.cyberspace_provider_ids)
 FROM tasks task
 JOIN task_asset_links link ON link.task_id = task.id
 JOIN assets asset ON asset.id = link.asset_id AND task.id = ANY(asset.task_ids)
 WHERE task.id = $1 AND asset.id = $2 AND task.deleted_at IS NULL AND task.archived_at IS NULL
-  AND asset.type IN ('root_domain', 'subdomain', 'ip')`, taskID, assetID).Scan(&assetType, &rawDomain, &rawIP, &providerIDs, &manualScope)
+  AND asset.type IN ('root_domain', 'subdomain', 'ip')`, taskID, assetID).Scan(&assetType, &rawDomain, &rawIP, &providerIDs)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return cyberspaceTaskAsset{}, http.StatusNotFound, "当前任务未关联此资产"
@@ -139,21 +134,7 @@ WHERE task.id = $1 AND asset.id = $2 AND task.deleted_at IS NULL AND task.archiv
 		if !asset.ip.IsValid() {
 			return cyberspaceTaskAsset{}, http.StatusBadRequest, "核验仅支持单个公网 IP"
 		}
-		prefix := netip.PrefixFrom(asset.ip, asset.ip.BitLen())
-		err := c.db.QueryRowContext(ctx, `
-SELECT EXISTS (SELECT 1 FROM task_scope
-WHERE task_id = $1 AND source = 'manual' AND kind IN ('ip', 'cidr') AND net = $2::cidr)`,
-			taskID, prefix.String()).Scan(&manualScope)
-		if err != nil {
-			return cyberspaceTaskAsset{}, http.StatusServiceUnavailable, "读取任务资产范围失败"
-		}
-		if !manualScope {
-			return cyberspaceTaskAsset{}, http.StatusConflict, "请先在当前任务手工登记此单个公网 IP"
-		}
 		return asset, http.StatusOK, ""
-	}
-	if !manualScope {
-		return cyberspaceTaskAsset{}, http.StatusConflict, "请先在当前任务手工登记此完整域名范围"
 	}
 	asset.domain = cyberspacePreviewDomain(rawDomain)
 	if asset.domain == "" {

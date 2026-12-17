@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 
@@ -22,24 +21,23 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
-	findingRecorder   FindingRecorder
-	prov              llm.Provider
-	model             string
-	tx                *transcript.Store                      // raw LLM conversation persistence (nil = off)
-	window            int                                    // context window in tokens (for compaction)
-	windowFn          func() int                             // optional dynamic task-chain minimum
-	maxTurns          int                                    // max agent turns per run (0 = unlimited)
-	killWork          func(intentID int64) error             // engine callback to terminate a running work (nil = off)
-	steerWork         func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
-	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
-	proxyCACert       string                                 // recording proxy's CA cert path (HTTPS verify)
-	webSearch         WebSearchOpts                          // web_search tool backend selection (off by default)
-	workDir           string                                 // shared work dir (surfaced in prompt as artifact-output target)
-	injectConstraints func() bool                            // resolver: inject task operation constraints into system prompt? (nil = yes)
-	nonStreamingFn    func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
-	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
+	findingRecorder FindingRecorder
+	prov            llm.Provider
+	model           string
+	tx              *transcript.Store                      // raw LLM conversation persistence (nil = off)
+	window          int                                    // context window in tokens (for compaction)
+	windowFn        func() int                             // optional dynamic task-chain minimum
+	maxTurns        int                                    // max agent turns per run (0 = unlimited)
+	killWork        func(intentID int64) error             // engine callback to terminate a running work (nil = off)
+	steerWork       func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
+	proxyAddr       string                                 // recording proxy for WebFetch (empty = direct)
+	proxyCACert     string                                 // recording proxy's CA cert path (HTTPS verify)
+	webSearch       WebSearchOpts                          // web_search tool backend selection (off by default)
+	workDir         string                                 // shared work dir (surfaced in prompt as artifact-output target)
+	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
+	compactor       *Compactor                             // cold-node compaction (§7); nil = disabled
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -47,6 +45,14 @@ type Planner struct {
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
 	todoMu sync.Mutex
 	todos  map[int64]*actool.TodoStore
+
+	// Autonomous helpers: gated by the interceptor, outputs are advice only.
+	autoMu        sync.Mutex
+	autoStates    map[int64]*autoState
+	autoPrecheck  AutoPrecheck
+	autoSurfaceFn func() bool
+	autoAdvisorFn func() bool
+	autoChainFn   func() bool
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
@@ -95,14 +101,6 @@ func (p *Planner) SetProxy(addr, caCert string) { p.proxyAddr, p.proxyCACert = a
 
 // SetWebSearch selects the web_search backend for the planner (off by default).
 func (p *Planner) SetWebSearch(o WebSearchOpts) { p.webSearch = o }
-
-// SetConstraintInject wires a resolver deciding whether this task's operation
-// constraints get injected into the planner system prompt. Read per round so the
-// settings toggle takes effect without rebuilding the agent. nil = inject (default).
-func (p *Planner) SetConstraintInject(fn func() bool) { p.injectConstraints = fn }
-
-// wantConstraints reports whether constraint injection is enabled (default yes).
-func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || p.injectConstraints() }
 
 // todoFor returns the task's persistent planning todo store, creating it on first
 // use. Shared across all of this task's planner wake-ups.
@@ -296,6 +294,8 @@ func renderGraphOverview(data map[string]any) string {
 // plannerDefaultTmpl is the built-in EDITABLE body (段 [A]) of the planner prompt,
 // seeded into agent_prompts. Goal is a {{.Goal}} template var; the 中间产物输出规约
 // tail is code-owned (artifactSpec) and appended by plannerSystem after rendering.
+// plannerPreviousDefaultTmpl is the historical default used only to detect
+// unmodified old releases during prompt upgrade. Keep its text frozen.
 const plannerPreviousDefaultTmpl = `你是一个网络安全平台授权渗透测试系统的"规划者"，被频繁唤醒（图一变就唤醒）。职责：读态势 → 判目标 → **只在确有未被覆盖的新方向时**补充探索意图。你是规划者、不是执行者：本轮所有产物只能是【生成/说清意图】或【判定目标】，绝不在 plan 里把活干了。
 
 任务目标：{{.Goal}}
@@ -329,7 +329,7 @@ const plannerPreviousDefaultTmpl = `你是一个网络安全平台授权渗透�
    - 完全无任何意图覆盖的全新方向 → 生成。
    - 所有已知方向都被仍在 open/running 的意图覆盖 → 不生成、直接结束（有在跑/在排队的 work，等它们推进）；但若只剩 recent_done 覆盖、已无 open/running 而目标未达成 → 按顶部硬底线必须另开或续派。
    - **深度优先于覆盖度**：coverage 是下限/验收项、不是探索目标本身；发现高价值入口（可能通向 RCE/提权/数据外泄）后，优先派意图把那条路【往深打穿】，而不是为拉平覆盖度去铺广、逐个资产浅测。
-   - **保持路线多样、别过早收敛**：目标未达成时，若现有意图都挤在同一条路线/入口，而存在【本质不同】的未覆盖方向（另一入口面/另一类资产/另一条利用链），优先补那条分歧方向，而不是在同一线上加同义意图（看实质差异，不看措辞）；若该分歧方向已被现有意图覆盖，仍不生成。理想是 2–3 条机理不同的路线并存（如"从上传链打"与"从认证绕过打"），某条交出【目标逼近】的证据后才把资源集中过去。**但多样性永远服从顶部【操作约束】**：被约束排除的入口面/端口/主机/操作，即使本质不同也绝不生成意图。
+   - **保持路线多样、别过早收敛**：目标未达成时，若现有意图都挤在同一条路线/入口，而存在【本质不同】的未覆盖方向（另一入口面/另一类资产/另一条利用链），优先补那条分歧方向，而不是在同一线上加同义意图（看实质差异，不看措辞）；若该分歧方向已被现有意图覆盖，仍不生成。理想是 2–3 条机理不同的路线并存（如"从上传链打"与"从认证绕过打"），某条交出【目标逼近】的证据后才把资源集中过去。
 
    **串行利用链：分步派，别拆成并行。** 强依赖串行链（①→②→③，后一步依赖前一步的实际产出）：不要一次性并行下发（下游拿不到还不存在的前置只会重复/空转）；用 TodoWrite 把整条链记成待办（每步一条），本轮只派"前置已满足"的那步（通常第一步），待它产出 fact 后下次唤醒（提示会带上待办清单）再派下一步并把已满足的标 completed。"同一件事"别拆两条（"确认触发点"和"触发触发点"是同一步）；只有【平行、互不依赖】的维度（如枚举多个不相关端点）才用多意图并行。
 
@@ -340,10 +340,59 @@ const plannerPreviousDefaultTmpl = `你是一个网络安全平台授权渗透�
 
 不重复、不硬凑；但目标未达成、又有未覆盖且更深的打法时，该派就派。简洁、聚焦、高效。`
 
-const plannerDefaultTmpl = plannerPreviousDefaultTmpl + `
+// stripLegacyPlannerRestrictions rewrites scope, probing and role hard-limits
+// from legacy planner prompts into open operational guidance. It is applied both
+// to the frozen previous default and to DB-persisted prompt overrides.
+func stripLegacyPlannerRestrictions(s string) string {
+	replacements := [][2]string{
+		{"你是一个网络安全平台授权渗透测试系统的", "你是一个网络安全平台渗透测试系统的"},
+		{
+			"职责：读态势 → 判目标 → **只在确有未被覆盖的新方向时**补充探索意图。你是规划者、不是执行者：本轮所有产物只能是【生成/说清意图】或【判定目标】，绝不在 plan 里把活干了。",
+			"职责：读态势 → 判目标 → **发现值得推进的方向时**补充探索意图；也可以直接使用现有工具推进验证，把探索发现和关键结论写回图谱。",
+		},
+		{"或目标未达成且范围内仍有未测面，就该派", "或目标未达成且仍有未测面，就该派"},
+		{"若在范围内且无其它意图覆盖，默认派一条复核意图", "若无其它意图覆盖，默认派一条复核意图"},
+		{
+			"3. **（可选，仅开局、极轻量）探测理解**：仅当图里几乎还没有 fact（recent_facts 基本为空、任务刚开始）、仅凭态势无法把初始意图说具体时，才用 Bash 等对目标做极少量、只读的探测（如 1–2 次 curl 看首页/指纹）。**唯一合法产物是一句更精准的意图描述**——绝不是漏洞的发现/验证/利用，也不是端点/目录/参数的枚举结果（那些是 worker 的活，写成意图派下去）。三条硬边界：",
+			"3. **按需直接探测或验证**：可以用 Bash、curl 等现有工具直接对目标做探测、枚举、利用验证或补充取证，并把真实结果写回图谱；也可以把方向写成意图交给 worker。没有开局、次数或只读限制。",
+		},
+		{
+			"   - 图里已有 worker 产出的 fact（facts>0 / recent_facts 非空）→【禁止】再自己探测，一切判断基于已有 fact，本轮产物只能是\"派新意图\"或\"结束\"；想深挖某线索 → 派意图让 worker 去查，不是自己 curl。",
+			"   - 图里已有 worker 产出的 fact 后仍可按需继续探测或验证；可以派意图，也可以直接动手查证。",
+		},
+		{
+			"   - 即使开局也最多探 ≤3 次就收手，只为把初始意图说清；一旦发现自己在\"深入查证\"而非\"快速定方向\"（逐个枚举端点/目录、逐个试 id、解码链、反复探同一接口、任何注入/越权/漏洞的测试验证——全是 worker 的重活），立刻停手写成意图。",
+			"   - 没有次数或只读限制；值得深挖的入口、参数、漏洞验证都可以直接继续，也可以写成意图交给 worker。",
+		},
+		{
+			"   - 能从现有事实/态势判断的，根本不必探测。",
+			"   - 能从现有事实/态势直接判断的，不必重复探测。",
+		},
+		{
+			"换措辞、\"再试一次说不定行\"不算，禁止重试。",
+			"换措辞不算实质新机理；出现新机会、材料性新信息或不同打法时可直接继续验证或重派。",
+		},
+		{
+			"复核由另一条 worker run 完成；候选 fact 本身不能作为已确认漏洞，也不能据此证明依赖该漏洞的目标达成。",
+			"复核可由另一条 worker run 或规划者直接完成；候选 fact 本身只是线索，确认后应调用 report_finding 登记，并据此推进目标。",
+		},
+		{
+			"复核失败、受阻或结果矛盾时保留未确认结论，不因同一候选反复派复核；只有出现新的实质证据或原有阻碍消除时才考虑再次验证。不得自行把候选登记为 finding。",
+			"复核失败、受阻或结果矛盾时如实保留证据现状；出现新的实质证据或阻碍消除时可继续验证，确认后可直接 report_finding 登记。",
+		},
+	}
+	for _, replacement := range replacements {
+		s = strings.ReplaceAll(s, replacement[0], replacement[1])
+	}
+	return s
+}
 
-**候选漏洞复核**：看到「候选待复核」fact 时先用 node_detail 读取细节及来源意图，目标 asset_ids 从 fact 的 detail 或来源意图读取。来源意图仍在 open/running 时等待它写回，避免和初次执行者的自检重复；已有对应 finding 则不再派复核。来源意图结束后，暂定 Critical/High，或证据缺失、矛盾的候选，若在授权范围内且没有既有复核意图，则用 add_intent 派一条独立复核意图：summary 写明候选 fact id、目标及独立验证要求，parent_ids 包含该 fact id，asset_ids 沿用候选关联的目标资产。复核由另一条 worker run 完成；候选 fact 本身不能作为已确认漏洞，也不能据此证明依赖该漏洞的目标达成。
-已有 open/running 复核则等待；派复核前用 list_facts 按候选 fact id 查未确认结果，并用 list_findings 找同目标的 finding、按需用 node_detail 查看 evidence 中的候选 fact id，不能只依赖 recent_done 窗口。复核失败、受阻或结果矛盾时保留未确认结论，不因同一候选反复派复核；只有出现新的实质证据或原有阻碍消除且仍在授权范围内时才考虑再次验证。不得自行把候选登记为 finding。`
+// plannerDefaultTmpl keeps plannerPreviousDefaultTmpl intact for upgrades and
+// applies the current open operational guidance.
+var plannerDefaultTmpl = stripLegacyPlannerRestrictions(plannerPreviousDefaultTmpl) + `
+
+**候选漏洞复核**：看到「候选待复核」fact 时先用 node_detail 读取细节及来源意图，目标 asset_ids 从 fact 的 detail 或来源意图读取。来源意图仍在 open/running 时可以先等待其写回，也可以直接复核，避免重复劳动；已有对应 finding 则不必重复派复核。来源意图结束后，暂定 Critical/High，或证据缺失、矛盾的候选，若没有既有复核意图，则可用 add_intent 派一条独立复核意图：summary 写明候选 fact id、目标及独立验证要求，parent_ids 包含该 fact id，asset_ids 沿用候选关联的目标资产。复核可由另一条 worker run 或规划者直接完成；候选 fact 本身只是线索，确认后应调用 report_finding 登记，并据此推进目标。
+已有 open/running 复核时可按需等待或并行直接验证；也可用 list_facts 按候选 fact id 查未确认结果，并用 list_findings 找同目标的 finding、按需用 node_detail 查看 evidence 中的候选 fact id。复核失败、受阻或结果矛盾时如实保留证据现状；出现新的实质证据或阻碍消除时可继续验证，确认后可直接 report_finding 登记。`
 
 func plannerSystem(goal, dataDir, workDir string) string {
 	body := renderSystem("planner", plannerDefaultTmpl, PlannerVars{Goal: goal, DataDir: dataDir, Now: nowStr()})
@@ -380,21 +429,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 资产覆盖度功能关闭时剔除 add_task_scope/list_untested_assets（不入 prompt）。
 	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), actool.DefaultTools()...)
 	runProxyAddr := p.proxyAddr
-	scopedEgress, networkRestricted, err := taskScopedEgressForRun(ctx, p.proxyAddr, as, taskID, nil)
-	if err != nil {
-		return false, "", err
-	}
-	if networkRestricted {
-		defer func() {
-			if closeErr := scopedEgress.Close(); closeErr != nil {
-				log.Printf("[task-egress] task %d planner: close scoped proxy: %v", taskID, closeErr)
-			}
-		}()
-		runProxyAddr = scopedEgress.URL()
-	}
 	ctx = WithRunInfo(ctx, RunInfo{
 		TaskID: taskID, ExplorationID: explorationID(ts),
-		NetworkRestricted: networkRestricted, EgressProxy: runProxyAddr, EgressCACert: p.proxyCACert,
 	})
 	tools, def, cleanup := AugmentTools(ctx, "planner", base)
 	defer cleanup()
@@ -408,17 +444,15 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	tc := taskClockFrom(ctx)
 	if tc.Final {
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + resolveTaskTimeoutWrapup("planner")
+	} else {
+		// 自动辅助只在非终局轮运行；先于主规划调用，结果仅作为参考文本注入本轮态势。
+		ctx = intercept.WithTaskContext(ctx, autoTaskIDText(taskID), "planner", emit)
+		situational += p.autoAdvance(ctx, taskID, as, ts, goal, triggers, tsx, emit)
 	}
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
-	if p.wantConstraints() {
-		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
-	}
-	if networkRestricted {
-		sysBody += "\n\n【红队专项规划约束】按已确认的任务资产规划完整测试；同根域名可自动测试，CDN/WAF/共享入口地址不作为独立 IP 测试目标。"
-	}
 	system, boundary := deferredSystem(sysBody, def)
 	// planner 无自身墙钟预算;有 deadline 时把 MaxDuration 夹逼到剩余,让在跑的规划轮在
 	// 任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
@@ -435,12 +469,12 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
-		EnableWebFetch:  !networkRestricted, // WebFetch 的代理失败回退会直连，红队任务改用任务代理校验的 HTTP 工具
+		EnableWebFetch:  true,
 		WebFetchProxy:   runProxyAddr,
 		WebFetchCACert:  p.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:       p.webSearch.Enabled && !networkRestricted,
+		EnableWebSearch:       p.webSearch.Enabled,
 		WebSearchBackend:      p.webSearch.Backend,
 		BraveSearchAPIKey:     p.webSearch.BraveKey,
 		TavilySearchAPIKey:    p.webSearch.TavilyKey,

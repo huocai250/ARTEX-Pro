@@ -17,10 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 	"github.com/Autumn-27/norma/transcript"
@@ -178,6 +176,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.llmHealth = newLLMHealthRegistry(m.pg, s.goBackground)
 	seedInstalledSkillVisibility(m.pg, skillDir)
 	s.initSideQuestions()
+	s.wireInterceptReviewer()
 	s.engine.SetLLMPauseHandler(s.pauseTaskForLLM)
 	// 熔断阈值/冷却是失败路径上的热参数，启动时把全局重试策略推给 Registry 一次；
 	// 之后每次保存策略再推一次（saveLLMRetryPolicy）。
@@ -293,7 +292,6 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	}
 	s.goBackground(s.reconcileConcurrency)
 	s.startTaskArchiveWorker()
-	s.wireInterceptReviewer() // LLM 兜底审批:未命中拦截规则的命令交给模型判定
 	return s
 }
 
@@ -523,10 +521,10 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent = agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win) // chat page runner
 	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
-	s.chatAgent.SetGuard(s.chatGuard())
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
 	s.chatAgent.SetMaxTokens(maxTokensResolver(cfg))
 	s.chatAgent.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	s.chatAgent.SetGuard(s.chatGuard())
 	s.llmProv = prov
 	s.llmCfg = cfg
 	s.llmOn = true
@@ -664,10 +662,10 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
-	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
 	ca.SetMaxTokens(maxTokensResolver(cfg))
 	ca.SetNoaEnabled(s.m.NoaCompactionEnabled) // 实验功能:noa 上下文压缩(每 run 读)
+	ca.SetGuard(s.chatGuard())
 	s.profMu.Lock()
 	if ex := s.profChatAgents[id]; ex != nil { // lost the race → keep the winner
 		ca = ex
@@ -735,12 +733,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}", s.getTask)
 	mux.HandleFunc("PATCH /api/tasks/{id}", s.updateTaskMetadata)
 	mux.HandleFunc("PATCH /api/tasks/{id}/category", s.updateTaskCategory)
-	// 任务级资产拦截/允许规则
-	mux.HandleFunc("GET /api/tasks/{id}/intercept-rules", s.taskInterceptListRules)
-	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules", s.taskInterceptCreateRule)
-	mux.HandleFunc("PUT /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptUpdateRule)
-	mux.HandleFunc("DELETE /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptDeleteRule)
-	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules/{rid}/toggle", s.taskInterceptToggleRule)
 	mux.HandleFunc("POST /api/tasks/control/batch", s.controlTasksBatch)
 	mux.HandleFunc("GET /api/task-archives", s.listTaskArchives)
 	mux.HandleFunc("GET /api/task-archives/{id}", s.getTaskArchive)
@@ -767,6 +759,37 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/cyberspace-evidence", s.saveCyberspaceEvidence)
 	mux.HandleFunc("POST /api/tasks/{id}/cyberspace-review", s.runCyberspaceReview)
 	mux.HandleFunc("GET /api/tasks/{id}/intent-assets", s.taskIntentAssets)
+	mux.HandleFunc("GET /api/tasks/{id}/intercept-rules", s.taskInterceptListRules)
+	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules", s.taskInterceptCreateRule)
+	mux.HandleFunc("PUT /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptUpdateRule)
+	mux.HandleFunc("DELETE /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptDeleteRule)
+	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules/{rid}/toggle", s.taskInterceptToggleRule)
+	mux.HandleFunc("GET /api/tasks/{id}/constraints", s.listConstraints)
+	mux.HandleFunc("POST /api/tasks/{id}/constraints", s.addConstraint)
+	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)
+	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint)
+	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)
+	mux.HandleFunc("POST /api/intercept/rules", s.interceptCreateRule)
+	mux.HandleFunc("PUT /api/intercept/rules/{id}", s.interceptUpdateRule)
+	mux.HandleFunc("DELETE /api/intercept/rules/{id}", s.interceptDeleteRule)
+	mux.HandleFunc("POST /api/intercept/rules/{id}/toggle", s.interceptToggleRule)
+	mux.HandleFunc("GET /api/asset-intercept/rules", s.assetInterceptListRules)
+	mux.HandleFunc("POST /api/asset-intercept/rules", s.assetInterceptCreateRule)
+	mux.HandleFunc("PUT /api/asset-intercept/rules/{id}", s.assetInterceptUpdateRule)
+	mux.HandleFunc("DELETE /api/asset-intercept/rules/{id}", s.assetInterceptDeleteRule)
+	mux.HandleFunc("POST /api/asset-intercept/rules/{id}/toggle", s.assetInterceptToggleRule)
+	mux.HandleFunc("GET /api/intercept/pending", s.interceptListPending)
+	mux.HandleFunc("GET /api/intercept/pending/{id}", s.interceptGetOne)
+	mux.HandleFunc("POST /api/intercept/pending/{id}/decide", s.interceptDecide)
+	mux.HandleFunc("GET /api/intercept/history", s.interceptHistory)
+	mux.HandleFunc("GET /api/intercept/history/{id}", s.interceptDetail)
+	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
+	mux.HandleFunc("GET /api/intercept/task/{taskID}", s.interceptListTaskItems)
+	mux.HandleFunc("GET /api/intercept/tool-config", s.interceptGetToolConfig)
+	mux.HandleFunc("PUT /api/intercept/tool-config", s.interceptSetToolConfig)
+	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
+	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
+	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage)
 
 	// 工作空间文件管理器（针对 workDir）
 	mux.HandleFunc("GET /api/workspace/list", s.wsList)
@@ -779,14 +802,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
 	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
 	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
-	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)                       // 目标管理:列出本任务全部目标
-	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // 目标管理:人工新增目标(复活任务)
-	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // 目标管理:修改目标(复活任务)
-	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal)             // 目标管理:硬删除目标(不复活)
-	mux.HandleFunc("GET /api/tasks/{id}/constraints", s.listConstraints)           // 约束管理:列出本任务操作约束
-	mux.HandleFunc("POST /api/tasks/{id}/constraints", s.addConstraint)            // 约束管理:新增约束(不通知 planner)
-	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // 约束管理:修改约束
-	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // 约束管理:删除约束
+	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)           // 目标管理:列出本任务全部目标
+	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)            // 目标管理:人工新增目标(复活任务)
+	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)    // 目标管理:修改目标(复活任务)
+	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal) // 目标管理:硬删除目标(不复活)
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
 	mux.HandleFunc("PUT /api/tasks/{id}/run-window", s.updateTaskRunWindow)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
@@ -847,7 +866,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tokens/conversations", s.conversationTokens)
 	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats) // 全局 llm_usage 聚合（仪表盘新版视图）
 
-	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("POST /api/gc", s.gc)
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
@@ -978,33 +996,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
 	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
 	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
-
-	// 拦截规则管理
-	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)
-	mux.HandleFunc("POST /api/intercept/rules", s.interceptCreateRule)
-	mux.HandleFunc("PUT /api/intercept/rules/{id}", s.interceptUpdateRule)
-	mux.HandleFunc("DELETE /api/intercept/rules/{id}", s.interceptDeleteRule)
-	mux.HandleFunc("POST /api/intercept/rules/{id}/toggle", s.interceptToggleRule)
-
-	// 资产拦截规则管理（全局黑名单：域名/IP/URL/CIDR）
-	mux.HandleFunc("GET /api/asset-intercept/rules", s.assetInterceptListRules)
-	mux.HandleFunc("POST /api/asset-intercept/rules", s.assetInterceptCreateRule)
-	mux.HandleFunc("PUT /api/asset-intercept/rules/{id}", s.assetInterceptUpdateRule)
-	mux.HandleFunc("DELETE /api/asset-intercept/rules/{id}", s.assetInterceptDeleteRule)
-	mux.HandleFunc("POST /api/asset-intercept/rules/{id}/toggle", s.assetInterceptToggleRule)
-
-	mux.HandleFunc("GET /api/intercept/pending", s.interceptListPending)
-	mux.HandleFunc("GET /api/intercept/pending/{id}", s.interceptGetOne)
-	mux.HandleFunc("POST /api/intercept/pending/{id}/decide", s.interceptDecide)
-	mux.HandleFunc("GET /api/intercept/history", s.interceptHistory)
-	mux.HandleFunc("GET /api/intercept/history/{id}", s.interceptDetail)
-	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
-	mux.HandleFunc("GET /api/intercept/task/{taskID}", s.interceptListTaskItems)
-	mux.HandleFunc("GET /api/intercept/tool-config", s.interceptGetToolConfig)
-	mux.HandleFunc("PUT /api/intercept/tool-config", s.interceptSetToolConfig)
-	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
-	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
-	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (public — auth is enforced client-side and on the API). With the
@@ -1553,74 +1544,21 @@ func truncateReply(s string) string {
 }
 
 type createTaskReq struct {
-	Name                 string   `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
-	CategoryID           *int64   `json:"category_id,omitempty"`
-	Description          string   `json:"description"`
-	Goal                 string   `json:"goal"`
-	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
-	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
-	SourceTaskIDs        []string `json:"source_task_ids,omitempty"`   // 仅直接、只读继承的来源任务
-	CompanyIDs           []int64  `json:"company_ids,omitempty"`       // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
-	TimeoutSeconds       int      `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
-	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
-	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
-	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
-	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
-	InterceptRules                   []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-	RunWindow                        *db.TaskRunWindow      `json:"run_window,omitempty"`
-	CyberspaceProviderIDs            []string               `json:"cyberspace_provider_ids"`
-	CyberspaceSearchEnabled          bool                   `json:"cyberspace_search_enabled"`
-	CyberspaceAuthorizationConfirmed bool                   `json:"cyberspace_authorization_confirmed"`
-	CyberspaceAuthorizationScopes    []string               `json:"cyberspace_authorization_scopes,omitempty"`
-}
-
-func validateCyberspaceAuthorization(description, goal string, confirmed bool, rawScopes []string) error {
-	if !confirmed {
-		return fmt.Errorf("请先确认红队专项授权范围")
-	}
-	if len(rawScopes) == 0 || len(rawScopes) > db.MaxTaskCyberspaceAuthorizationScopes {
-		return fmt.Errorf("红队专项授权范围不能为空且最多 %d 条", db.MaxTaskCyberspaceAuthorizationScopes)
-	}
-	target := ""
-	if _, host, _, ok := parseTarget(description); ok {
-		target = host
-	} else if ip := net.ParseIP(strings.TrimSpace(description)); ip != nil {
-		target = ip.String()
-	} else if _, host, _, ok := parseTarget(goal); ok {
-		target = host
-	} else if ip := net.ParseIP(strings.TrimSpace(goal)); ip != nil {
-		target = ip.String()
-	}
-	if target == "" {
-		return fmt.Errorf("红队专项需要在描述或目标中填写可识别的域名或 IP")
-	}
-
-	targetIP := net.ParseIP(target)
-	covered := false
-	for _, raw := range rawScopes {
-		parsed, err := db.ParseAutoScopeLine(raw)
-		if err != nil {
-			return fmt.Errorf("红队专项授权范围无效：%w", err)
-		}
-		switch parsed.Kind {
-		case "domain":
-			if targetIP == nil {
-				host := db.DomainKey(target)
-				covered = covered || host == parsed.Domain || strings.HasSuffix(host, "."+parsed.Domain)
-			}
-		case "ip", "cidr":
-			if targetIP != nil {
-				_, network, parseErr := net.ParseCIDR(parsed.Net)
-				covered = covered || (parseErr == nil && network.Contains(targetIP))
-			}
-		default:
-			return fmt.Errorf("红队专项授权范围仅接受域名、IP 或 CIDR")
-		}
-	}
-	if !covered {
-		return fmt.Errorf("授权范围必须覆盖任务描述或目标中的起始域名/IP")
-	}
-	return nil
+	Name                    string            `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
+	CategoryID              *int64            `json:"category_id,omitempty"`
+	Description             string            `json:"description"`
+	Goal                    string            `json:"goal"`
+	LLMProfileID            *int64            `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
+	LLMProfileIDs           []int64           `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
+	SourceTaskIDs           []string          `json:"source_task_ids,omitempty"`   // 仅直接、只读继承的来源任务
+	CompanyIDs              []int64           `json:"company_ids,omitempty"`       // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
+	TimeoutSeconds          int               `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
+	PlanHeartbeatSeconds    int               `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
+	SeedFirstIntent         *bool             `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
+	CoverageEnabled         *bool             `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
+	RunWindow               *db.TaskRunWindow `json:"run_window,omitempty"`
+	CyberspaceProviderIDs   []string          `json:"cyberspace_provider_ids"`
+	CyberspaceSearchEnabled bool              `json:"cyberspace_search_enabled"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -1638,12 +1576,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "红队专项至少需要选择一个可用搜索来源")
 			return
 		}
-		if err := validateCyberspaceAuthorization(req.Description, req.Goal, req.CyberspaceAuthorizationConfirmed, req.CyberspaceAuthorizationScopes); err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	} else if len(req.CyberspaceProviderIDs) > 0 || req.CyberspaceAuthorizationConfirmed || len(req.CyberspaceAuthorizationScopes) > 0 {
-		writeErr(w, http.StatusBadRequest, "未启用红队专项时不能提交搜索来源或授权范围")
+	} else if len(req.CyberspaceProviderIDs) > 0 {
+		writeErr(w, http.StatusBadRequest, "未启用红队专项时不能提交搜索来源")
 		return
 	}
 	window, err := db.ValidateTaskRunWindow(req.RunWindow)
@@ -1693,21 +1627,13 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.CompanyIDs = companyIDs
-	interceptRules, err := buildTaskInterceptRules(req.InterceptRules)
-	if err != nil {
-		writeErr(w, 400, "任务级拦截规则无效："+err.Error())
-		return
-	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
-		CoverageEnabled:                  req.CoverageEnabled,
-		InterceptRules:                   interceptRules,
-		RunWindow:                        window,
-		CyberspaceProviderIDs:            req.CyberspaceProviderIDs,
-		CyberspaceAuthorizationConfirmed: req.CyberspaceSearchEnabled && req.CyberspaceAuthorizationConfirmed,
-		CyberspaceAuthorizationScopes:    req.CyberspaceAuthorizationScopes,
+		CoverageEnabled:       req.CoverageEnabled,
+		RunWindow:             window,
+		CyberspaceProviderIDs: req.CyberspaceProviderIDs,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -1853,29 +1779,10 @@ func schemeForPort(p int) string {
 	return "http"
 }
 
-// llmHost returns the host of the configured LLM endpoint (to keep it out of scope).
-func (s *Server) llmHost() string {
-	s.cfgMu.Lock()
-	base := s.llmCfg.BaseURL
-	s.cfgMu.Unlock()
-	if base == "" {
-		return ""
-	}
-	if u, err := url.Parse(base); err == nil {
-		return strings.ToLower(u.Hostname())
-	}
-	return ""
-}
-
 func (s *Server) seed(t *Task, text string) {
 	scheme, host, port, ok := parseTarget(text)
 	if !ok {
 		log.Printf("[seed] task %s: 未能从 %q 解析出目标 host/IP，不创建站点（请手动配置 scope）", t.ID, text)
-		return
-	}
-	// P0-1 guard: never treat the configured LLM gateway as a target.
-	if gw := s.llmHost(); gw != "" && host == gw {
-		log.Printf("[seed] task %s: 目标 %q 是 LLM 网关，拒绝作为渗透目标", t.ID, host)
 		return
 	}
 
@@ -3533,12 +3440,12 @@ func (s *Server) settingsPayload() map[string]any {
 		// 自动切到下一个配置。bind_fallback 仅在轮询开启时有意义(默认关)。
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
 		"llm_pool_bind_fallback": s.m.LLMPoolBindFallback(),
-		// 操作约束注入范围(默认都开):把本任务的 allow/deny 约束拼进对应 agent 的系统提示。
-		"constraints_inject_planner": s.constraintInjectPlanner(),
-		"constraints_inject_worker":  s.constraintInjectWorker(),
 		// 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent 由 noa
 		// 接管上下文压缩,取代内置 compaction;每 run 读一次,对之后启动的 run 生效。
-		"noa_compaction": s.m.NoaCompactionEnabled(),
+		"noa_compaction":       s.m.NoaCompactionEnabled(),
+		"auto_surface_enabled": s.m.AutoSurfaceEnabled(),
+		"auto_advisor_enabled": s.m.AutoAdvisorEnabled(),
+		"auto_chain_enabled":   s.m.AutoChainEnabled(),
 		// 漏洞 IM 推送的全局项。渠道本身是独立资源，走 /api/notify/* 管理；
 		// 这里只放「作用于全部渠道」的三项。
 		"notify_enabled":             s.m.pg.GetBool(settingNotifyEnabled, true),
@@ -3606,11 +3513,11 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// 重建 provider 链才生效，走下面的 changed → applyLLM 路径。
 		LLMPoolEnabled      *bool `json:"llm_pool_enabled"`
 		LLMPoolBindFallback *bool `json:"llm_pool_bind_fallback"`
-		// 操作约束注入范围开关(默认都开);即时生效(planner/worker 每轮读),无需重建 agent。
-		ConstraintsInjectPlanner *bool `json:"constraints_inject_planner"`
-		ConstraintsInjectWorker  *bool `json:"constraints_inject_worker"`
 		// 实验功能:noa 上下文压缩开关(默认关);每 run 读,对之后启动的 run 生效,无需重建 agent。
 		NoaCompaction *bool `json:"noa_compaction"`
+		AutoSurface   *bool `json:"auto_surface_enabled"`
+		AutoAdvisor   *bool `json:"auto_advisor_enabled"`
+		AutoChain     *bool `json:"auto_chain_enabled"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
 		// 不需要重建 agent 或重启。
 		NotifyEnabled    *bool   `json:"notify_enabled"`
@@ -3621,21 +3528,27 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.ConstraintsInjectPlanner != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.ConstraintsInjectWorker != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
 	if req.NoaCompaction != nil {
 		// 每 run 读的解析器,切换即时对之后启动的 run 生效,无需 applyLLM 重建。
 		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.AutoSurface != nil {
+		if err := s.m.pg.SetBool(settingAutoSurface, *req.AutoSurface); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.AutoAdvisor != nil {
+		if err := s.m.pg.SetBool(settingAutoAdvisor, *req.AutoAdvisor); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+	}
+	if req.AutoChain != nil {
+		if err := s.m.pg.SetBool(settingAutoChain, *req.AutoChain); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -3985,45 +3898,13 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 				s.engine.emitActivity(t, rec)
 			}
 			maTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
-			var hooks harness.HookRunner
-			if maTaskID > 0 {
-				selected, selectedErr := s.m.Assets().HasTaskCyberspaceSearchSelection(ctx, maTaskID)
-				authorized, authorizationErr := s.m.Assets().HasTaskCyberspaceAuthorization(ctx, maTaskID)
-				if selectedErr != nil || authorizationErr != nil {
-					log.Printf("[waf-pause] task %s: 主 Agent 无法确认红队专项状态: selection=%v authorization=%v", t.ID, selectedErr, authorizationErr)
-				} else if selected && authorized {
-					var detectionNoted sync.Once
-					var defenseDetected atomic.Bool
-					hooks = steerHooks{
-						inner: t.Guard.Hooks(),
-						onWAF: func(tool string, signal wafSignal) {
-							if signal.Detected {
-								defenseDetected.Store(true)
-							}
-							if !signal.Confirmed && signal.BlockingResponse && defenseDetected.Load() {
-								signal.Confirmed = true
-								signal.Detected = true
-							}
-							if !signal.Detected {
-								return
-							}
-							if signal.Confirmed {
-								s.engine.noteWAFRisk(t, 0, tool, signal)
-								s.cancelTaskChat(t.ID, agent.AbortChatWAFBlocked)
-								return
-							}
-							detectionNoted.Do(func() { s.engine.noteWAFRisk(t, 0, tool, signal) })
-						},
-					}
-				}
-			}
 			resume := func() { s.reviveTask(t) } // set_goals 新增目标 → 把任务拉回 running
 			// 把上传附件的【绝对路径】清单拼进发给 agent 的消息,它据此用 Read/Bash 打开文件。
 			// taskDir = agent 的工作目录(CWD),与 chatUpload 落盘、ensureRunDir 一致。
 			taskDir := filepath.Join(s.m.dir, "tasks", t.ID)
 			agentMsg := composeAgentMessage(agentMessage, req.Attachments, taskDir)
 			s.engine.BeginLLMCall(t.ID)
-			_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, hooks, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
+			_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
 			s.engine.EndLLMCall(t.ID)
 			if errorKind, shouldPause := taskLLMPauseKind(err); shouldPause && ctx.Err() == nil {
 				s.pauseTaskForLLM(t, errorKind)
@@ -4138,15 +4019,6 @@ func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte(md))
-}
-
-func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeJSON(w, 200, []any{})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"entries": t.Guard.Audit(), "attributions": t.Guard.Attributions()})
 }
 
 // gc is a no-op stub (GC not yet implemented in the new asset store).

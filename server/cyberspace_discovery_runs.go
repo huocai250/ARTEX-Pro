@@ -159,7 +159,7 @@ func (s *Server) retryTaskCyberspaceDiscovery(w http.ResponseWriter, r *http.Req
 		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
 		defer cancel()
 		summary := s.runTaskCyberspaceDiscovery(ctx, live)
-		message := fmt.Sprintf("已重新执行网络空间搜索：保存候选 %d 个，自动安排测试 %d 个，待人工复核 %d 个", summary.CandidatesSaved, summary.AutoScheduled, summary.PendingCandidates)
+		message := fmt.Sprintf("已重新执行网络空间搜索：保存候选 %d 个，自动安排测试 %d 个，任务候选总数 %d 个", summary.CandidatesSaved, summary.AutoScheduled, summary.TotalCandidates)
 		if len(summary.Warnings) > 0 {
 			message += "；" + strings.Join(summary.Warnings, "；")
 		}

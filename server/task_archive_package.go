@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 
-	pgdb "github.com/wpsec/ARTEX-local/db"
 	"github.com/klauspost/compress/zstd"
+	pgdb "github.com/wpsec/ARTEX-local/db"
 )
 
 const (

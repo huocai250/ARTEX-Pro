@@ -284,6 +284,7 @@ func (i *Interceptor) SetEnabledTools(tools []string) error {
 
 // Decision is the outcome of a successful rule match.
 type Decision struct {
+	AutoSource       string
 	ModelInput       json.RawMessage
 	ModelInputDigest string
 	ModelFallback    bool
@@ -296,6 +297,40 @@ type Decision struct {
 	TimeoutEnabled   bool
 	TimeoutSeconds   int
 	TimeoutAction    string // "deny" | "allow"
+}
+
+// Precheck is the single authorization gate for autonomously triggered actions.
+// It reuses the same enabled rules, LLM fallback judge and human approval flow
+// as interactive tools, tagging the audit row with source. If neither rules nor
+// a judge are configured the call is allowed (and still logged for traceability).
+// It must never silently weaken an existing rule, judge or approval outcome.
+func (i *Interceptor) Precheck(ctx context.Context, convID int64, source, toolName string, input []byte) (bool, Decision) {
+	dec, matched := i.Match(toolName, input)
+	if !matched {
+		if verdict, ok := i.Judge(ctx, toolName, json.RawMessage(input)); ok {
+			dec = verdict
+		} else {
+			dec = Decision{Action: "allow", Message: "未命中拦截规则或判官，记录后放行"}
+		}
+	}
+	dec.AutoSource = source
+	switch dec.Action {
+	case "allow":
+		i.Log(ctx, convID, dec, toolName, input, "allowed")
+		return true, dec
+	case "deny":
+		i.Log(ctx, convID, dec, toolName, input, "denied")
+		return false, dec
+	case "ask":
+		// HandleAsk creates the pending row (with audit.AutoSource) and waits
+		// for the user or the configured timeout policy.
+		return i.HandleAsk(ctx, convID, dec, toolName, input), dec
+	default:
+		dec.Action = "deny"
+		dec.Message = "未知审批动作，已拒绝执行"
+		i.Log(ctx, convID, dec, toolName, input, "denied")
+		return false, dec
+	}
 }
 
 // --- LLM fallback judge ---
@@ -428,6 +463,9 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 // falls back to the configured FailAction. Ask verdicts carry the human-approval
 // timeout so the existing HandleAsk consumes them unchanged.
 func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
+	if i.db == nil {
+		return Decision{}, false
+	}
 	cfg := i.judgeConfig()
 	i.mu.RLock()
 	rv := i.reviewer
@@ -565,6 +603,9 @@ func defaultMessage(action, name string) string {
 // page (GET /api/intercept/history) and the task's intercept list. Persistence errors
 // are logged but never change the tool call's outcome. The pending list is unaffected.
 func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolName string, input []byte, status string) {
+	if i.db == nil {
+		return
+	}
 	taskID, agentName := taskInfoFromCtx(ctx)
 	audit := auditFor(ctx, dec, input, status)
 	id, err := i.db.CreateDecidedIntercept(dec.RuleID, convID, taskID, agentName, toolName, input, status, dec.Message, audit)

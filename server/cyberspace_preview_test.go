@@ -309,14 +309,14 @@ func TestCyberspaceTaskDomainPreview(t *testing.T) {
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	if status := preview(taskID, assetID).Code; status != http.StatusConflict {
-		t.Fatalf("agent-only scope gave status %d, want 409", status)
+	if status := preview(taskID, assetID).Code; status != http.StatusOK {
+		t.Fatalf("linked asset preview gave status %d, want 200", status)
 	}
 	if _, err := assets.AttachAssetsToTask(taskID, []int64{assetID}, "fixture manual inventory link"); err != nil {
 		t.Fatal(err)
 	}
-	if status := preview(taskID, assetID).Code; status != http.StatusConflict {
-		t.Fatalf("manual inventory attachment with automatic scope gave status %d, want 409", status)
+	if status := preview(taskID, assetID).Code; status != http.StatusOK {
+		t.Fatalf("attached asset preview gave status %d, want 200", status)
 	}
 	mutation, err := assets.RegisterTaskAssetScopes(taskID, []db.ScopeInput{{Kind: "domain", Value: domain}})
 	if err != nil || mutation.ScopesAdded != 0 || mutation.ScopesExisting != 1 {
@@ -333,8 +333,8 @@ func TestCyberspaceTaskDomainPreview(t *testing.T) {
 	if err := assets.AddAutoScope(taskID, "subdomain", child, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if status := preview(taskID, childID).Code; status != http.StatusConflict {
-		t.Fatalf("registered parent did not protect child scope: status %d", status)
+	if status := preview(taskID, childID).Code; status != http.StatusOK {
+		t.Fatalf("child asset preview without manual scope gave status %d, want 200", status)
 	}
 	if _, err := assets.RegisterTaskAssetScopes(taskID, []db.ScopeInput{{Kind: "domain", Value: child}}); err != nil {
 		t.Fatal(err)
@@ -471,24 +471,13 @@ func TestCyberspaceTaskDomainPreview(t *testing.T) {
 	if err := assets.AddAutoScope(taskID, "root_domain", domain, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if status := observe("chaos").Code; status != http.StatusConflict || calls != 3 {
-		t.Fatalf("revoked scope gave status %d with %d provider calls", status, calls)
+	if status := observe("chaos").Code; status != http.StatusOK || calls != 4 {
+		t.Fatalf("observation after revoking manual scope gave status %d with %d provider calls", status, calls)
 	}
-	if _, err := assets.RegisterTaskAssetScopes(taskID, []db.ScopeInput{{Kind: "domain", Value: domain}}); err != nil {
-		t.Fatal(err)
-	}
-	rule, err := pg.CreateAssetInterceptRule("exact_domain", domain, "synthetic preview rule", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := pg.DeleteAssetInterceptRule(rule.ID); err != nil {
-			t.Errorf("remove fixture intercept rule: %v", err)
-		}
-	})
 	for _, id := range []string{"chaos", "hunter_qax", "quake_360"} {
-		if status := observe(id).Code; status != http.StatusForbidden || calls != 3 {
-			t.Fatalf("intercepted %s lookup gave status %d with %d provider calls", id, status, calls)
+		callsBefore := calls
+		if status := observe(id).Code; status != http.StatusOK || calls != callsBefore+1 {
+			t.Fatalf("%s lookup gave status %d with %d provider calls", id, status, calls)
 		}
 	}
 	if detached, err := assets.DetachAssetFromTask(taskID, assetID); err != nil || !detached {
@@ -721,25 +710,16 @@ func TestCyberspaceTaskIPObservation(t *testing.T) {
 	if err != nil || next.ZoomEyeRegion != "" || next.Test != nil {
 		t.Fatal("replacing the key must discard the previous account site")
 	}
-	rule, err := pg.CreateAssetInterceptRule("exact_ip", ip, "fixture IP intercept", true)
-	if err != nil {
-		t.Fatal(err)
+	if got := observe(assetID, "shodan").Code; got != http.StatusOK || calls != 3 {
+		t.Fatalf("IP lookup without manual scope gave status=%d calls=%d", got, calls)
 	}
-	defer func() {
-		if err := pg.DeleteAssetInterceptRule(rule.ID); err != nil {
-			t.Errorf("remove fixture IP intercept: %v", err)
-		}
-	}()
-	if got := observe(assetID, "shodan").Code; got != http.StatusForbidden || calls != 3 {
-		t.Fatalf("intercepted IP lookup gave status=%d calls=%d", got, calls)
-	}
-	if got := observeCertificate(assetID, "zoomeye", certificate).Code; got != http.StatusForbidden || calls != 3 {
-		t.Fatalf("intercepted certificate lookup gave status=%d calls=%d", got, calls)
+	if got := observeCertificate(assetID, "zoomeye", certificate).Code; got != http.StatusOK || calls != 4 {
+		t.Fatalf("certificate lookup without manual scope gave status=%d calls=%d", got, calls)
 	}
 	expectedQuery = "net:" + ipv6 + "/128"
 	value = observe(ipv6ID, "shodan")
 	if value.Code != http.StatusOK || json.Unmarshal(value.Body.Bytes(), &observation) != nil ||
-		observation.Status != "observed" || calls != 4 {
+		observation.Status != "observed" || calls != 5 {
 		t.Fatalf("exact IPv6 scope gave status=%d calls=%d", value.Code, calls)
 	}
 }

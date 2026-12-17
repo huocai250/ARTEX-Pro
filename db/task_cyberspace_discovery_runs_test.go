@@ -51,10 +51,7 @@ func TestTaskCyberspaceDiscoveryRunAndEvidenceRoundTrip(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	task, err := d.CreateTaskWithOptions("cyberspace run regression", "verify persisted discovery metadata", TaskCreateOptions{
-		CyberspaceAuthorizationConfirmed: true,
-		CyberspaceAuthorizationScopes:    []string{"target.example.invalid"},
-	})
+	task, err := d.CreateTaskWithOptions("cyberspace run regression", "verify persisted discovery metadata", TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,30 +72,12 @@ func TestTaskCyberspaceDiscoveryRunAndEvidenceRoundTrip(t *testing.T) {
 	if err := d.SaveTaskCyberspaceCandidates(ctx, task.ID, []TaskCyberspaceCandidate{candidate}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.SaveTaskCyberspaceCandidateWAFEvidence(ctx, task.ID, candidate.Domain, TaskCyberspaceWAFEvidence{
-		Source: "wafw00f", Detected: true, Fingerprints: []string{"Cloudflare"}, Detail: "identified", ObservedAt: resolvedAt,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	stored, err := d.GetTaskCyberspaceCandidate(ctx, task.ID, candidate.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(stored.DNSEvidence) != 1 || stored.DNSEvidence[0].CNAMEChain[1] != "edge.example.cdn" || stored.WAFEvidence == nil || stored.WAFEvidence.Source != "wafw00f" || !stored.WAFEvidence.Detected {
+	if len(stored.DNSEvidence) != 1 || stored.DNSEvidence[0].CNAMEChain[1] != "edge.example.cdn" {
 		t.Fatalf("candidate evidence was not retained: %+v", stored)
-	}
-	if err := d.SaveTaskCyberspaceCandidateWAFEvidence(ctx, task.ID, candidate.Domain, TaskCyberspaceWAFEvidence{
-		Target: "https://app.target.example.invalid:8443/", Status: TaskCyberspaceWAFStatusNotApplicable,
-		Source: "wafw00f", Detail: "显式 SNI 画像不能由 wafw00f 保留", ObservedAt: resolvedAt.Add(time.Second),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	stored, err = d.GetTaskCyberspaceCandidate(ctx, task.ID, candidate.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stored.WAFEvidence == nil || len(stored.WAFEvidence.Observations) != 2 || stored.WAFEvidence.Status != TaskCyberspaceWAFStatusNotApplicable {
-		t.Fatalf("service-level WAF evidence was not retained: %+v", stored.WAFEvidence)
 	}
 
 	run, err := d.StartTaskCyberspaceDiscoveryRun(ctx, task.ID, "target.example.invalid", []string{"fofa", "fofa", "shodan"})

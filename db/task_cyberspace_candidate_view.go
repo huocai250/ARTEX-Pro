@@ -42,34 +42,30 @@ type TaskCyberspaceCandidateResultReviewSnapshot struct {
 }
 
 type TaskCyberspaceCandidateView struct {
-	ID                   string                                        `json:"candidate_id"`
-	Domain               string                                        `json:"domain"`
-	CollectedAt          *time.Time                                    `json:"collected_at,omitempty"`
-	Evidence             TaskCyberspaceCandidateEvidence               `json:"evidence"`
-	LastReview           *TaskCyberspaceCandidateReviewSnapshot        `json:"last_review,omitempty"`
-	ChangedFields        []string                                      `json:"changed_fields,omitempty"`
-	HandlingStatus       string                                        `json:"handling_status"`
-	HandlingReason       string                                        `json:"handling_reason,omitempty"`
-	ExecutionMode        string                                        `json:"execution_mode,omitempty"`
-	AuthorizationMatched bool                                          `json:"authorization_matched"`
-	AuthorizationReason  string                                        `json:"authorization_reason"`
-	TestState            string                                        `json:"test_state"`
-	TestReason           string                                        `json:"test_reason,omitempty"`
-	FindingCount         int                                           `json:"finding_count"`
-	FindingSummaries     []string                                      `json:"finding_summaries,omitempty"`
-	ResultReviewStatus   string                                        `json:"result_review_status,omitempty"`
-	ResultReviewReason   string                                        `json:"result_review_reason,omitempty"`
-	ResultReviewedAt     *time.Time                                    `json:"result_reviewed_at,omitempty"`
-	ResultReviewHistory  []TaskCyberspaceCandidateResultReviewSnapshot `json:"result_review_history,omitempty"`
-	WAFEvidence          *TaskCyberspaceWAFEvidence                    `json:"waf_evidence,omitempty"`
+	ID                  string                                        `json:"candidate_id"`
+	Domain              string                                        `json:"domain"`
+	CollectedAt         *time.Time                                    `json:"collected_at,omitempty"`
+	Evidence            TaskCyberspaceCandidateEvidence               `json:"evidence"`
+	LastReview          *TaskCyberspaceCandidateReviewSnapshot        `json:"last_review,omitempty"`
+	ChangedFields       []string                                      `json:"changed_fields,omitempty"`
+	HandlingStatus      string                                        `json:"handling_status"`
+	HandlingReason      string                                        `json:"handling_reason,omitempty"`
+	ExecutionMode       string                                        `json:"execution_mode,omitempty"`
+	TestState           string                                        `json:"test_state"`
+	TestReason          string                                        `json:"test_reason,omitempty"`
+	FindingCount        int                                           `json:"finding_count"`
+	FindingSummaries    []string                                      `json:"finding_summaries,omitempty"`
+	ResultReviewStatus  string                                        `json:"result_review_status,omitempty"`
+	ResultReviewReason  string                                        `json:"result_review_reason,omitempty"`
+	ResultReviewedAt    *time.Time                                    `json:"result_reviewed_at,omitempty"`
+	ResultReviewHistory []TaskCyberspaceCandidateResultReviewSnapshot `json:"result_review_history,omitempty"`
 }
 
 func (d *DB) TaskCyberspaceCandidateViews(ctx context.Context, taskID int64, offset int) ([]TaskCyberspaceCandidateView, bool, error) {
-	rows, err := d.QueryContext(ctx, `SELECT c.id::text, c.domain, c.collected_at, `+candidateEvidenceSQL+`, `+candidateStoredReviewSQL+`, c.waf_evidence,
+	rows, err := d.QueryContext(ctx, `SELECT c.id::text, c.domain, c.collected_at, `+candidateEvidenceSQL+`, `+candidateStoredReviewSQL+`,
 c.handling_status,c.handling_reason,c.execution_mode,
 	COALESCE((SELECT CASE
   WHEN bool_or(n.state='running') THEN 'running'
-	  WHEN bool_or(n.state='paused' AND n.blocked_reason='waf_confirmed_block') THEN 'waf_paused'
 	  WHEN bool_or(n.state='paused') THEN 'paused'
 	  WHEN bool_or(n.state='open') THEN 'queued'
 	  WHEN bool_or(n.state IN ('blocked','stopped','exhausted')) THEN 'needs_review'
@@ -106,50 +102,7 @@ COALESCE((SELECT array_to_json(array_agg(DISTINCT COALESCE(n.payload->>'summary'
 	   JOIN exploration_nodes intent ON intent.id=intent_anchor.node_id AND intent.exploration_id=t.exploration_id
 	   WHERE intent.kind='intent' AND intent.payload->>'source'='cyberspace_search'
 	     AND intent.payload->>'candidate_domain'=c.domain AND intent_anchor.asset_id=ea.asset_id))), '[]'),
-EXISTS(SELECT 1 FROM task_redteam_authorization_scopes auth WHERE auth.task_id=c.task_id
-  AND ((auth.kind='root_domain' AND (c.domain=auth.domain OR c.domain LIKE '%.' || auth.domain))
-    OR (auth.kind IN ('ip','cidr') AND auth.net >>= try_inet(c.domain))))
-OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(c.service_hints,'[]'::jsonb)) AS service_hint(hint)
-  JOIN task_redteam_authorization_scopes auth ON auth.task_id=c.task_id
-  WHERE (auth.kind='root_domain' AND ((hint->>'host')=auth.domain OR (hint->>'host') LIKE '%.' || auth.domain))
-     OR (auth.kind IN ('ip','cidr') AND auth.net >>= try_inet(hint->>'host'))
-	     OR (auth.kind IN ('ip','cidr') AND auth.net >>= try_inet(hint->>'connect_address')))
-	OR EXISTS(SELECT 1 FROM task_redteam_authorization_scopes auth
-	  WHERE auth.task_id=c.task_id AND auth.kind='root_domain' AND (
-	    (c.relation LIKE '%direct_dns_address%' AND c.ownership_evidence @> ARRAY['dns_a_record']::text[])
-	    OR (c.relation LIKE '%cname_owned_address%' AND c.ownership_evidence @> ARRAY['dns_cname']::text[]
-	      AND (c.ownership_evidence @> ARRAY['icp_match']::text[] OR c.ownership_evidence @> ARRAY['certificate_subject_org_match']::text[]))
-	  )),
-COALESCE((SELECT CASE auth.kind
-  WHEN 'root_domain' THEN '根域名 ' || auth.domain
-  ELSE 'IP 网段 ' || auth.net::text END
- FROM task_redteam_authorization_scopes auth WHERE auth.task_id=c.task_id
-  AND ((auth.kind='root_domain' AND (c.domain=auth.domain OR c.domain LIKE '%.' || auth.domain))
-    OR (auth.kind IN ('ip','cidr') AND auth.net >>= try_inet(c.domain)))
- ORDER BY CASE auth.kind WHEN 'root_domain' THEN 0 ELSE 1 END, auth.id LIMIT 1),
- (SELECT CASE auth.kind
-	   WHEN 'root_domain' THEN '服务主机 ' || (hint->>'host') || ' 匹配根域名 ' || auth.domain
-	ELSE '服务连接地址 ' || COALESCE(hint->>'connect_address', hint->>'host') || ' 匹配 IP 网段 ' || auth.net::text END
-	  FROM jsonb_array_elements(COALESCE(c.service_hints,'[]'::jsonb)) AS service_hint(hint)
-  JOIN task_redteam_authorization_scopes auth ON auth.task_id=c.task_id
-  WHERE (auth.kind='root_domain' AND ((hint->>'host')=auth.domain OR (hint->>'host') LIKE '%.' || auth.domain))
-     OR (auth.kind IN ('ip','cidr') AND auth.net >>= try_inet(hint->>'host'))
-     OR (auth.kind IN ('ip','cidr') AND auth.net >>= try_inet(hint->>'connect_address'))
-  ORDER BY auth.id LIMIT 1),
-	 (SELECT CASE
-	    WHEN c.relation LIKE '%direct_dns_address%' AND c.ownership_evidence @> ARRAY['dns_a_record']::text[]
-	      THEN '同根域名直连 A/AAAA 解析地址匹配根域名 ' || auth.domain
-	    ELSE 'CNAME 终点归属已确认并匹配根域名 ' || auth.domain
-	  END
-	  FROM task_redteam_authorization_scopes auth
-	  WHERE auth.task_id=c.task_id AND auth.kind='root_domain' AND (
-	    (c.relation LIKE '%direct_dns_address%' AND c.ownership_evidence @> ARRAY['dns_a_record']::text[])
-	    OR (c.relation LIKE '%cname_owned_address%' AND c.ownership_evidence @> ARRAY['dns_cname']::text[]
-	      AND (c.ownership_evidence @> ARRAY['icp_match']::text[] OR c.ownership_evidence @> ARRAY['certificate_subject_org_match']::text[]))
-	  )
-	  ORDER BY auth.id LIMIT 1),
- '未匹配创建任务时确认的授权范围')
-,c.result_review_status,c.result_review_reason,c.result_reviewed_at,COALESCE(c.result_review_history,'[]'::jsonb)
+c.result_review_status,c.result_review_reason,c.result_reviewed_at,COALESCE(c.result_review_history,'[]'::jsonb)
 FROM task_cyberspace_candidates c
 JOIN tasks t ON t.id=c.task_id AND t.deleted_at IS NULL AND t.archived_at IS NULL
 WHERE c.task_id=$1 ORDER BY c.domain LIMIT $2 OFFSET $3`, taskID, MaxTaskCyberspaceCandidatePage+1, offset)
@@ -160,18 +113,13 @@ WHERE c.task_id=$1 ORDER BY c.domain LIMIT $2 OFFSET $3`, taskID, MaxTaskCybersp
 	items := make([]TaskCyberspaceCandidateView, 0, MaxTaskCyberspaceCandidatePage)
 	for rows.Next() {
 		var item TaskCyberspaceCandidateView
-		var evidence, review, wafEvidence, resultReviewHistory []byte
+		var evidence, review, resultReviewHistory []byte
 		var findingSummaries string
-		if err := rows.Scan(&item.ID, &item.Domain, &item.CollectedAt, &evidence, &review, &wafEvidence, &item.HandlingStatus, &item.HandlingReason, &item.ExecutionMode, &item.TestState, &item.TestReason, &item.FindingCount, &findingSummaries, &item.AuthorizationMatched, &item.AuthorizationReason, &item.ResultReviewStatus, &item.ResultReviewReason, &item.ResultReviewedAt, &resultReviewHistory); err != nil {
+		if err := rows.Scan(&item.ID, &item.Domain, &item.CollectedAt, &evidence, &review, &item.HandlingStatus, &item.HandlingReason, &item.ExecutionMode, &item.TestState, &item.TestReason, &item.FindingCount, &findingSummaries, &item.ResultReviewStatus, &item.ResultReviewReason, &item.ResultReviewedAt, &resultReviewHistory); err != nil {
 			return nil, false, err
 		}
 		if err := json.Unmarshal(evidence, &item.Evidence); err != nil {
 			return nil, false, fmt.Errorf("decode candidate evidence: %w", err)
-		}
-		if len(wafEvidence) > 0 && string(wafEvidence) != "{}" {
-			if err := json.Unmarshal(wafEvidence, &item.WAFEvidence); err != nil {
-				return nil, false, fmt.Errorf("decode candidate WAF evidence: %w", err)
-			}
 		}
 		if findingSummaries != "" {
 			if err := json.Unmarshal([]byte(findingSummaries), &item.FindingSummaries); err != nil {

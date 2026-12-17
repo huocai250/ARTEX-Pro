@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
+import { CpuIcon, FlaskConicalIcon, KeyboardIcon, RadioTowerIcon, SearchIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -38,11 +38,11 @@ export default function SystemSettingsPage() {
   const [pyInterp, setPyInterp] = React.useState("");
   const [workers, setWorkers] = React.useState("3");
   const [savingWorkers, setSavingWorkers] = React.useState(false);
-  // 操作约束注入范围(默认都开)。
-  const [injectPlanner, setInjectPlanner] = React.useState(true);
-  const [injectWorker, setInjectWorker] = React.useState(true);
   // 实验功能:noa 上下文压缩(默认关)。
   const [noaCompaction, setNoaCompaction] = React.useState(false);
+  const [autoSurface, setAutoSurface] = React.useState(true);
+  const [autoAdvisor, setAutoAdvisor] = React.useState(true);
+  const [autoChain, setAutoChain] = React.useState(false);
   // 纯前端偏好：不走 /api/settings，直接读写 localStorage。
   const sendMode = useChatSendMode();
 
@@ -57,9 +57,10 @@ export default function SystemSettingsPage() {
     setGlobalProxyInput(s.global_proxy ?? "");
     setPyInterp(s.python_interpreter ?? "");
     setWorkers(String(s.workers ?? 3));
-    setInjectPlanner(s.constraints_inject_planner !== false);
-    setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
+    setAutoSurface(s.auto_surface_enabled !== false);
+    setAutoAdvisor(s.auto_advisor_enabled !== false);
+    setAutoChain(s.auto_chain_enabled === true);
   }, []);
 
   const saveWorkers = () => {
@@ -117,14 +118,6 @@ export default function SystemSettingsPage() {
       .finally(() => setSaving(false));
   };
 
-  const toggleInjectPlanner = (v: boolean) => {
-    setInjectPlanner(v); // optimistic
-    api
-      .setSettings({ constraints_inject_planner: v })
-      .then(apply)
-      .catch(() => setInjectPlanner(!v)); // revert on failure
-  };
-
   const toggleAgentTrafficBinding = (v: boolean) => {
     setAgentTrafficBinding(v);
     setSaving(true);
@@ -141,14 +134,6 @@ export default function SystemSettingsPage() {
       .finally(() => setSaving(false));
   };
 
-  const toggleInjectWorker = (v: boolean) => {
-    setInjectWorker(v); // optimistic
-    api
-      .setSettings({ constraints_inject_worker: v })
-      .then(apply)
-      .catch(() => setInjectWorker(!v)); // revert on failure
-  };
-
   const toggleNoaCompaction = (v: boolean) => {
     setNoaCompaction(v); // optimistic
     api
@@ -159,6 +144,27 @@ export default function SystemSettingsPage() {
       })
       .catch((e) => {
         setNoaCompaction(!v); // revert on failure
+        toast.error(`保存失败：${(e as Error).message}`);
+      });
+  };
+
+  const toggleAuto = (
+    key: "auto_surface_enabled" | "auto_advisor_enabled" | "auto_chain_enabled",
+    setter: (v: boolean) => void,
+    v: boolean,
+    label: string,
+  ) => {
+    setter(v);
+    const patch: Partial<Settings> = {};
+    patch[key] = v;
+    api
+      .setSettings(patch)
+      .then((s) => {
+        apply(s);
+        toast.success(`${label}${v ? "已开启" : "已关闭"}`);
+      })
+      .catch((e) => {
+        setter(!v);
         toast.error(`保存失败：${(e as Error).message}`);
       });
   };
@@ -271,6 +277,59 @@ export default function SystemSettingsPage() {
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
+              <FlaskConicalIcon className="size-4" />
+              AI 自动辅助
+            </CardTitle>
+            <CardDescription>
+              自动辅助的输出仅作参考，不会直接写入漏洞事实；需要审批的动作仍会进入审批队列。所有自动来源都会写入拦截审计。
+              <br />
+              <b>自动攻击面</b>：每任务最多 2 次、每次最多 5 个资产，仅对授权资产做 5 秒超时的低影响 GET，不跟随跳转。
+              <br />
+              <b>自动参谋</b>：每任务最多 2 次、冷却约 4 分钟、单次最多等待 20 秒；失败时回退到常规确定性规划，只生成假设不执行工具。
+              <br />
+              <b>自动续跳</b>：默认关闭；开启后仅在任务产生新漏洞时自动派生验证利用链的意图，每任务最多 3 条。
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="auto-surface" className="text-sm font-normal text-muted-foreground">
+                自动攻击面低影响探测{autoSurface ? " · 已开启" : " · 已关闭"}
+              </Label>
+              <Switch
+                id="auto-surface"
+                checked={autoSurface}
+                disabled={!loaded}
+                onCheckedChange={(v) => toggleAuto("auto_surface_enabled", setAutoSurface, v, "自动攻击面探测")}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="auto-advisor" className="text-sm font-normal text-muted-foreground">
+                自动参谋{autoAdvisor ? " · 已开启" : " · 已关闭"}
+              </Label>
+              <Switch
+                id="auto-advisor"
+                checked={autoAdvisor}
+                disabled={!loaded}
+                onCheckedChange={(v) => toggleAuto("auto_advisor_enabled", setAutoAdvisor, v, "自动参谋")}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="auto-chain" className="text-sm font-normal text-muted-foreground">
+                自动续跳{autoChain ? " · 已开启" : " · 已关闭"}
+              </Label>
+              <Switch
+                id="auto-chain"
+                checked={autoChain}
+                disabled={!loaded}
+                onCheckedChange={(v) => toggleAuto("auto_chain_enabled", setAutoChain, v, "自动续跳")}
+              />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
               <RadioTowerIcon className="size-4" />
               流量捕获
             </CardTitle>
@@ -361,46 +420,6 @@ export default function SystemSettingsPage() {
             <p className="text-muted-foreground text-xs">
               {globalProxyInput.trim() ? "已配置 · 所有目标流量经此代理出网" : "未配置 · 目标流量直连出网"}
             </p>
-          </CardContent>
-        </Card>
-
-        <Card className="mb-4 break-inside-avoid md:mb-6">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <ShieldAlertIcon className="size-4" />
-              操作约束注入
-            </CardTitle>
-            <CardDescription>
-              开启后，把每个任务的<b>操作约束</b>（在任务总览「操作约束」里维护的 allow/deny 条目）拼进对应 Agent
-              的系统提示，用来框定探索边界（如「仅测当前端口」「禁止爆破」）。
-              <br />
-              可分别控制注入到 <b>规划者（planner）</b>与 <b>执行者（worker）</b>
-              ；默认都开。切换即时生效（下一轮读取），无需重建 Agent。关闭后该 Agent 不再看到约束。
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-planner" className="text-sm font-normal text-muted-foreground">
-                注入规划者（planner）{injectPlanner ? " · 已开启" : " · 已关闭"}
-              </Label>
-              <Switch
-                id="inject-planner"
-                checked={injectPlanner}
-                disabled={!loaded}
-                onCheckedChange={toggleInjectPlanner}
-              />
-            </div>
-            <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-worker" className="text-sm font-normal text-muted-foreground">
-                注入执行者（worker）{injectWorker ? " · 已开启" : " · 已关闭"}
-              </Label>
-              <Switch
-                id="inject-worker"
-                checked={injectWorker}
-                disabled={!loaded}
-                onCheckedChange={toggleInjectWorker}
-              />
-            </div>
           </CardContent>
         </Card>
 

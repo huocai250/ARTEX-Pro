@@ -17,7 +17,6 @@ import {
   PlusIcon,
   RadioIcon,
   RotateCwIcon,
-  ShieldAlertIcon,
   SquareIcon,
   Trash2Icon,
   UserIcon,
@@ -27,7 +26,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
 import { useTaskRunWindowDialog } from "@/components/task-run-window";
@@ -60,7 +58,6 @@ import type {
   Activity,
   ChatAttachment,
   IntentAsset,
-  InterceptApprovalRow,
   Session,
   SessionStatus,
   SessionTokenUsage,
@@ -361,7 +358,6 @@ function SessionItem({
   s,
   active,
   displayTitle,
-  hasPending,
   unread,
   onClick,
   onCancel,
@@ -371,7 +367,6 @@ function SessionItem({
   s: Session;
   active: boolean;
   displayTitle: string;
-  hasPending?: boolean;
   unread?: number;
   onClick: () => void;
   onCancel?: () => void;
@@ -425,7 +420,6 @@ function SessionItem({
             已删除
           </Badge>
         )}
-        {hasPending && <ShieldAlertIcon className="size-3.5 shrink-0 text-amber-500" />}
         {!active && unread ? (
           <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-blue-500/15 px-1 text-[10px] font-medium tabular-nums text-blue-600 dark:text-blue-400">
             {unread > 99 ? "99+" : unread}
@@ -500,38 +494,9 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
 }
 
 export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onTaskWindowSaved: (task: Task) => void }) {
-  const approvalFocus = useApprovalFocus({ taskId });
   const windowDialog = useTaskRunWindowDialog(taskId, onTaskWindowSaved);
   const [selectedSessionId, setActiveId] = React.useState(MAIN_ID);
-  const focusSession = React.useMemo<Session | undefined>(() => {
-    const source = approvalFocus.state?.source;
-    if (!source) return undefined;
-    if (source.session.startsWith("main:")) {
-      const seg = Number(source.session.slice(5));
-      return { ...MAIN_SESSION, id: mainSessionId(seg), seg, title: mainSessionTitle(seg), live: false };
-    }
-    if (source.session === "plan") return { ...PLANNER_SESSION, live: false };
-    if (source.session.startsWith("intent:")) {
-      const id = source.session.slice(7);
-      return {
-        id,
-        role: "worker",
-        intent_id: id,
-        title: `Worker #${id}`,
-        status: "done",
-        live: false,
-        last_activity: source.items[0]?.ts ?? "",
-      };
-    }
-    return undefined;
-  }, [approvalFocus.state?.source]);
-  // Keep a located archived/older session selectable after leaving focus mode.
-  const [locatedSession, setLocatedSession] = React.useState<{ taskId: string; session: Session }>();
-  React.useEffect(() => {
-    if (focusSession) setLocatedSession({ taskId, session: focusSession });
-  }, [taskId, focusSession]);
-  const retainedSession = locatedSession?.taskId === taskId ? locatedSession.session : undefined;
-  const activeId = focusSession?.id ?? selectedSessionId;
+  const activeId = selectedSessionId;
   // Main-agent conversation segments (newest-first); currentSeg is the writable one.
   const [mainSegs, setMainSegs] = React.useState<{ seq: number; created_at: string }[]>([{ seq: 0, created_at: "" }]);
   const [currentSeg, setCurrentSeg] = React.useState(0);
@@ -660,9 +625,6 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
   const [taskTokens, setTaskTokens] = React.useState<TokenTotal | null>(null);
   const [sessionTokens, setSessionTokens] = React.useState<Record<string, SessionTokenUsage>>({});
   const [llmResolutions, setLLMResolutions] = React.useState<TaskLLMResolutions | null>(null);
-  // Pending intercept requests for this task — used to show warning icons on sessions.
-  const [pendingIntercepts, setPendingIntercepts] = React.useState<InterceptApprovalRow[]>([]);
-
   // Refs backing SSE/loading without re-render churn.
   const snapshotRef = React.useRef(0); // task-level snapshot cursor → SSE since=
   const esRef = React.useRef<EventSource | null>(null);
@@ -862,25 +824,6 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
     return () => {
       alive = false;
       clearInterval(timer);
-    };
-  }, [taskId]);
-
-  React.useEffect(() => {
-    let alive = true;
-    const load = () =>
-      api
-        .interceptTask(taskId)
-        .then((rows) => {
-          if (alive) setPendingIntercepts(rows.filter((r) => r.status === "pending"));
-        })
-        .catch(() => {
-          // Polling is best-effort; the next interval retries automatically.
-        });
-    void load();
-    const t = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
     };
   }, [taskId]);
 
@@ -1211,23 +1154,6 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
     return map;
   }, [allIntents]);
 
-  // Returns true if any pending intercept belongs to this session.
-  // Worker agent_name format: "work#N · #intentID". Main/planner match by role key.
-  const hasPendingForSession = React.useCallback(
-    (s: Session): boolean => {
-      if (s.inherited) return false;
-      if (!pendingIntercepts.length) return false;
-      if (s.role === "mainagent") return pendingIntercepts.some((r) => r.agent_name === "mainagent");
-      if (s.role === "planner") return pendingIntercepts.some((r) => r.agent_name === "planner");
-      // Worker: extract intent ID from "work#N · #<intentID>"
-      return pendingIntercepts.some((r) => {
-        const m = r.agent_name.match(/·\s*#(\d+)$/);
-        return m ? m[1] === s.intent_id : false;
-      });
-    },
-    [pendingIntercepts],
-  );
-
   // Liveness from each session's last-seen activity time (kept fresh by the 1.5s tick).
   const recentLive = React.useCallback(
     (key: string) => {
@@ -1283,10 +1209,8 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
 
   const sessions = React.useMemo(() => {
     const items = [...mainSessions, { ...PLANNER_SESSION, live: plannerLive }, ...workerSessions, SYSTEM_SESSION];
-    const located = focusSession ?? retainedSession;
-    if (located && !items.some((s) => s.id === located.id)) items.push(located);
     return items;
-  }, [mainSessions, workerSessions, plannerLive, focusSession, retainedSession]);
+  }, [mainSessions, workerSessions, plannerLive]);
 
   const grouped = {
     mainagent: sessions.filter((s) => s.role === "mainagent"),
@@ -1337,32 +1261,6 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
       patchStore(activeKey, (s) => ({ ...s, unread: 0 }));
     }
   }, [activeKey]);
-
-  const focusKey = approvalFocus.state?.source?.session;
-  const loadFocusPage = React.useCallback(
-    (before: number) => api.activityHistory(taskId, focusKey ?? "main", before, PAGE),
-    [taskId, focusKey],
-  );
-  const mergeFocusPage = React.useCallback(
-    (page: { items: Activity[]; hasMore: boolean }) => {
-      if (!focusKey) return;
-      patchStore(focusKey, (s) => {
-        const items = mergeBySeq(page.items, s.items);
-        return { ...s, items, hasMore: page.hasMore, earliestSeq: items[0]?.seq ?? s.earliestSeq };
-      });
-    },
-    [focusKey, patchStore],
-  );
-  const focusHistory = useApprovalHistory(
-    approvalFocus.state?.source,
-    !!focusKey && !!store[focusKey]?.loaded,
-    focusKey ? (store[focusKey]?.items ?? []) : [],
-    loadFocusPage,
-    mergeFocusPage,
-  );
-  React.useEffect(() => {
-    if (approvalFocus.state) atBottomRef.current = false;
-  }, [approvalFocus.state]);
 
   // Main agent is the human↔orchestrator CONSOLE: only the conversation (user msgs +
   // the main agent's own replies/steps). Planner session shows planner steps; a
@@ -1478,29 +1376,28 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
     const vp = viewport();
     if (!vp) return;
     const onScroll = () => {
-      if (approvalFocus.state && !focusHistory.ready) return;
       atBottomRef.current = vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 60;
       if (vp.scrollTop <= 80) loadEarlier(activeKeyRef.current, viewport); // near top → older page
     };
     vp.addEventListener("scroll", onScroll, { passive: true });
     return () => vp.removeEventListener("scroll", onScroll);
-  }, [viewport, activeId, loadEarlier, approvalFocus.state, focusHistory.ready]);
+  }, [viewport, activeId, loadEarlier]);
   // open/switch a session → jump to the latest (bottom)
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeId intentionally scrolls a newly selected session.
   React.useLayoutEffect(() => {
     const vp = viewport();
-    if (vp && !approvalFocus.state) {
+    if (vp) {
       vp.scrollTop = vp.scrollHeight;
       atBottomRef.current = true;
     }
-  }, [activeId, viewport, approvalFocus.state]);
+  }, [activeId, viewport]);
   // new activity → stick to bottom only if the user is already pinned there
   // biome-ignore lint/correctness/useExhaustiveDependencies: activity growth intentionally drives live-edge scrolling.
   React.useLayoutEffect(() => {
-    if (approvalFocus.state || !atBottomRef.current) return;
+    if (!atBottomRef.current) return;
     const vp = viewport();
     if (vp) vp.scrollTop = vp.scrollHeight;
-  }, [activity, viewport, approvalFocus.state]);
+  }, [activity, viewport]);
   // Lazy detail loads (AnswerBlock / ToolBlock / Markdown) grow the content AFTER the
   // activity array settles, WITHOUT changing its reference — so the layout effects
   // above never re-fire and a freshly opened session would leave its last message
@@ -1514,13 +1411,13 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
     const el = contentRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (approvalFocus.state || !atBottomRef.current) return;
+      if (!atBottomRef.current) return;
       const vp = viewport();
       if (vp) vp.scrollTop = vp.scrollHeight;
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [activeId, viewport, approvalFocus.state]);
+  }, [activeId, viewport]);
 
   function stop() {
     if (stopping) return;
@@ -1740,10 +1637,8 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
                           s={s}
                           active={s.id === activeId}
                           displayTitle={meta?.title ?? s.title}
-                          hasPending={hasPendingForSession(s)}
                           unread={store[keyForSession(s)]?.unread}
                           onClick={() => {
-                            approvalFocus.close();
                             setActiveId(s.id);
                             setListOpen(false); // 手机端选完即收起，把高度还给会话记录
                             setWorkerMessage("");
@@ -1905,16 +1800,6 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
                 </div>
               );
             })()}
-            <ApprovalExecutionFocus
-              focus={{
-                ...approvalFocus,
-                close: () => {
-                  setActiveId(activeId);
-                  approvalFocus.close();
-                },
-              }}
-              history={focusHistory}
-            />
             {/* Force Radix's internal viewport wrapper (display:table, sizes to content)
             to block so wide/unbreakable steps (long commands, code, URLs) can't blow
             out the width and defeat the truncation below — the transcript wraps to
@@ -1951,7 +1836,6 @@ export function SessionsTab({ taskId, onTaskWindowSaved }: { taskId: string; onT
                     live={active.live}
                     taskId={taskId}
                     chat={isMain}
-                    focusedSeq={focusHistory.ready ? approvalFocus.state?.source?.seq : undefined}
                   />
                 ) : (
                   <div className="pl-9 text-xs text-muted-foreground">

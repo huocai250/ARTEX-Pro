@@ -18,10 +18,7 @@ func TestTaskCyberspaceRedteamResultAndEgressFlow(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	task, err := d.CreateTaskWithOptions("red-team regression", "verify controlled discovery flow", TaskCreateOptions{
-		CyberspaceAuthorizationConfirmed: true,
-		CyberspaceAuthorizationScopes:    []string{"target.example.invalid"},
-	})
+	task, err := d.CreateTaskWithOptions("red-team regression", "verify controlled discovery flow", TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +40,7 @@ func TestTaskCyberspaceRedteamResultAndEgressFlow(t *testing.T) {
 	}
 	cases := []caseDef{
 		{domain: "done.target.example.invalid", state: "done", expectState: "completed"},
-		{domain: "waf.target.example.invalid", state: "paused", blocked: "waf_confirmed_block", expectState: "waf_paused"},
+		{domain: "paused.target.example.invalid", state: "paused", blocked: "llm_unavailable", expectState: "paused"},
 		{domain: "exhausted.target.example.invalid", state: "exhausted", expectState: "needs_review"},
 	}
 	candidates := make(map[string]TaskCyberspaceCandidate, len(cases))
@@ -86,20 +83,20 @@ func TestTaskCyberspaceRedteamResultAndEgressFlow(t *testing.T) {
 			t.Fatalf("%s state: item=%+v expected=%s", tc.domain, item, tc.expectState)
 		}
 	}
-	if item := views["waf.target.example.invalid"]; item.TestReason != "waf_confirmed_block" {
-		t.Fatalf("WAF pause reason lost: %+v", item)
+	if item := views["paused.target.example.invalid"]; item.TestReason != "llm_unavailable" {
+		t.Fatalf("pause reason lost: %+v", item)
 	}
 	if item := views["redirected.example.invalid"]; item.HandlingStatus != "pending" || item.TestState != "not_scheduled" || item.ExecutionMode != "" || len(item.Evidence.OwnershipEvidence) != 1 || item.Evidence.OwnershipEvidence[0] != "task_egress_unverified" {
-		t.Fatalf("blocked address unexpectedly scheduled: %+v", item)
+		t.Fatalf("unverified address unexpectedly scheduled: %+v", item)
 	}
 
 	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["done.target.example.invalid"].ID, "confirmed", "测试已完整结束"); err != nil {
 		t.Fatalf("completed candidate confirmation: %v", err)
 	}
-	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["waf.target.example.invalid"].ID, "follow_up", "WAF 已确认拦截，保留低噪声后续路径"); err != nil {
+	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["paused.target.example.invalid"].ID, "follow_up", "任务暂停，保留后续路径"); err != nil {
 		t.Fatalf("WAF-paused candidate follow-up: %v", err)
 	}
-	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["waf.target.example.invalid"].ID, "confirmed", "不能在暂停时确认完成"); err == nil {
+	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["paused.target.example.invalid"].ID, "confirmed", "不能在暂停时确认完成"); err == nil {
 		t.Fatal("WAF-paused candidate was incorrectly confirmed as complete")
 	}
 	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["exhausted.target.example.invalid"].ID, "follow_up", "测试配额结束，需要集中复核"); err != nil {
@@ -107,7 +104,7 @@ func TestTaskCyberspaceRedteamResultAndEgressFlow(t *testing.T) {
 	}
 	if err := d.SetTaskCyberspaceCandidateResultReviews(ctx, task.ID, []TaskCyberspaceCandidateResultReview{
 		{ID: candidates["done.target.example.invalid"].ID, Status: "follow_up", Reason: "准备验证批量复核的原子回滚"},
-		{ID: candidates["waf.target.example.invalid"].ID, Status: "confirmed", Reason: "暂停状态不能确认完整结果"},
+		{ID: candidates["paused.target.example.invalid"].ID, Status: "confirmed", Reason: "暂停状态不能确认完整结果"},
 	}); err == nil {
 		t.Fatal("batch result review accepted an ineligible confirmation")
 	}

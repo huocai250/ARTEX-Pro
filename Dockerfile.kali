@@ -1,0 +1,48 @@
+# 复用本地 ARTEX 运行时镜像，替换后端并在同一镜像内补齐 Java、ZAP（含 MCP 插件）、
+# sqlmap、ffuf、nuclei，避免重新拉取上游多个大型基础镜像。
+FROM ruoji6/artex:latest
+WORKDIR /app
+ARG TARGETARCH=amd64
+ARG ARTEX_VERSION=local
+ENV DEBIAN_FRONTEND=noninteractive \
+    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+    PATH=/opt/artex-tools/bin:/opt/zap:${PATH}
+
+# 可选工具由离线 tools.tar.gz 提供；
+# ZAP 2.17 需要 Java 17+。Java 无头运行时及 5 个缺失依赖随 java17-debs.tar.gz
+# 离线提供，避免构建时从 Debian 源下载 44 MB 的单个大包。
+ADD java17-debs.tar.gz /tmp/java17-debs/
+RUN set -eux; \
+    dpkg --install /tmp/java17-debs/*.deb; \
+    rm -rf /tmp/java17-debs /var/lib/apt/lists/*; \
+    java -version
+
+ADD tools.tar.gz /opt/artex-tools/
+RUN set -eux; \
+    test -x /opt/artex-tools/bin/ffuf; \
+    test -x /opt/artex-tools/bin/nuclei; \
+    test -x /opt/artex-tools/bin/sqlmap; \
+    test -f /opt/artex-tools/zap/plugin/mcp-alpha-0.5.0.zap; \
+    test -f /opt/artex-tools/zap/plugin/automation-beta-0.62.0.zap; \
+    test -f /opt/artex-tools/zap/plugin/reports-release-0.46.0.zap; \
+    ln -sf /opt/artex-tools/bin/ffuf /usr/local/bin/ffuf; \
+    ln -sf /opt/artex-tools/bin/nuclei /usr/local/bin/nuclei; \
+    ln -sf /opt/artex-tools/bin/sqlmap /usr/local/bin/sqlmap; \
+    rm -rf /opt/zap; \
+    mv /opt/artex-tools/zap /opt/zap; \
+    ln -sf /opt/zap/zap.sh /usr/local/bin/zap.sh; \
+    ln -sf /opt/zap/zap.sh /usr/local/bin/zaproxy; \
+    mkdir -p /root/.local; \
+    rm -rf /root/nuclei-templates /root/.local/nuclei-templates; \
+    mv /opt/artex-tools/nuclei-templates /root/.local/nuclei-templates; \
+    ln -s /root/.local/nuclei-templates /root/nuclei-templates; \
+    ln -s /root/.local/nuclei-templates /opt/artex-tools/nuclei-templates
+
+COPY dist/${TARGETARCH}/artex /app/artex
+COPY start.sh /app/start.sh
+COPY skills/ /app/skills/
+RUN chmod +x /app/artex /app/start.sh
+LABEL org.opencontainers.image.version="${ARTEX_VERSION}"
+EXPOSE 8787 8788
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":8787", "-proxy", ":8788"]

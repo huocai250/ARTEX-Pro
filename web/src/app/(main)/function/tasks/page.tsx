@@ -44,7 +44,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
@@ -123,7 +122,6 @@ import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
-  AssetInterceptRuleInput,
   ChatAttachment,
   Company,
   CyberspaceSearchProvider,
@@ -3099,10 +3097,7 @@ function CreateTaskSheet({
   const [sourceTaskIDs, setSourceTaskIDs] = React.useState<string[]>([]);
   const [companyIDs, setCompanyIDs] = React.useState<number[]>([]);
   const [cyberspaceProviders, setCyberspaceProviders] = React.useState<CyberspaceSearchProvider[] | null>(null);
-  const [redTeamSpecialEnabled, setRedTeamSpecialEnabled] = React.useState(false);
   const [cyberspaceProviderIDs, setCyberspaceProviderIDs] = React.useState<string[]>([]);
-  const [cyberspaceAuthorizationScopes, setCyberspaceAuthorizationScopes] = React.useState("");
-  const [cyberspaceAuthorizationConfirmed, setCyberspaceAuthorizationConfirmed] = React.useState(false);
   const [cyberspaceProviderError, setCyberspaceProviderError] = React.useState(false);
   const [llmProfileIDs, setLLMProfileIDs] = React.useState<string[]>([]);
   const [creating, setCreating] = React.useState(false);
@@ -3112,7 +3107,6 @@ function CreateTaskSheet({
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 创建时下发种子意图,worker 免等首轮 planner 直接开跑;默认关闭,走标准先规划再执行
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 资产覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
-  const [interceptRules, setInterceptRules] = React.useState<AssetInterceptRuleInput[]>([]); // 任务级资产拦截规则(仅本任务生效,不进全局表)
   // 方式1 文件上传:建任务前把文件暂存到 drafts/<draftId>/uploads/,拿回绝对路径追加进描述。
   const [uploading, setUploading] = React.useState(false);
   const [uploadCount, setUploadCount] = React.useState(0);
@@ -3179,20 +3173,6 @@ function CreateTaskSheet({
       toast.error(`最多关联 ${MAX_SOURCE_TASKS} 个来源任务`);
       return;
     }
-    if (redTeamSpecialEnabled) {
-      if (cyberspaceProviderIDs.length === 0) {
-        toast.error("红队专项至少需要选择一个可用搜索来源");
-        return;
-      }
-      if (!cyberspaceAuthorizationConfirmed) {
-        toast.error("请确认红队专项授权范围");
-        return;
-      }
-      if (!cyberspaceAuthorizationScopes.trim()) {
-        toast.error("请填写红队专项授权范围");
-        return;
-      }
-    }
     if (
       runWindowEnabled &&
       (!runWindow.start_at || !runWindow.pause_at || !runWindow.time_zone || runWindow.pause_at <= runWindow.start_at)
@@ -3212,20 +3192,13 @@ function CreateTaskSheet({
         llmProfileIds: llmProfileIDs.map(Number),
         sourceTaskIds: sourceTaskIDs,
         companyIds: companyIDs,
-        cyberspaceProviderIDs: redTeamSpecialEnabled ? cyberspaceProviderIDs : [],
-        cyberspaceSearchEnabled: redTeamSpecialEnabled,
-        cyberspaceAuthorizationConfirmed: redTeamSpecialEnabled && cyberspaceAuthorizationConfirmed,
-        cyberspaceAuthorizationScopes: redTeamSpecialEnabled
-          ? cyberspaceAuthorizationScopes.split(/\r?\n/).map((scope) => scope.trim()).filter(Boolean)
-          : [],
+        cyberspaceProviderIDs,
+        cyberspaceSearchEnabled: cyberspaceProviderIDs.length > 0,
         timeoutSeconds: timeoutSec,
         seedFirstIntent,
         runWindow: runWindowEnabled ? runWindow : undefined,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
-        interceptRules: interceptRules
-          .map((r) => ({ ...r, pattern: r.pattern.trim() }))
-          .filter((r) => r.pattern !== ""),
       });
       toast.success(created.run_window_status === "scheduled" ? "定时任务已创建，等待自动启动" : "任务已创建");
       setName("");
@@ -3235,10 +3208,7 @@ function CreateTaskSheet({
       setSelectedTemplateID(null);
       setSourceTaskIDs([]);
       setCompanyIDs([]);
-      setRedTeamSpecialEnabled(false);
       setCyberspaceProviderIDs([]);
-      setCyberspaceAuthorizationScopes("");
-      setCyberspaceAuthorizationConfirmed(false);
       setLLMProfileIDs([]);
       setTimeoutMin("");
       setRunWindowEnabled(false);
@@ -3246,7 +3216,6 @@ function CreateTaskSheet({
       setHeartbeatMin("10");
       setSeedFirstIntent(false);
       setCoverageEnabled(true);
-      setInterceptRules([]);
       setUploadCount(0);
       draftIdRef.current = "";
       setOpen(false);
@@ -3264,10 +3233,7 @@ function CreateTaskSheet({
       onOpenChange={(nextOpen) => {
         if (nextOpen) {
           setCyberspaceProviders(null);
-          setRedTeamSpecialEnabled(false);
           setCyberspaceProviderIDs([]);
-          setCyberspaceAuthorizationScopes("");
-          setCyberspaceAuthorizationConfirmed(false);
           setCyberspaceProviderError(false);
         }
         setOpen(nextOpen);
@@ -3296,14 +3262,12 @@ function CreateTaskSheet({
               description={description}
               goal={goal}
               categoryID={categoryID}
-              interceptRules={interceptRules}
               selectedTemplateID={selectedTemplateID}
               onSelectedTemplateIDChange={setSelectedTemplateID}
               onApply={(template) => {
                 setDescription(template.description);
                 setGoal(template.goal);
                 setCategoryID(template.category_id ?? undefined);
-                setInterceptRules(template.intercept_rules ?? []);
                 setUploadCount(0);
               }}
               portalContainer={sheetContentRef}
@@ -3400,13 +3364,6 @@ function CreateTaskSheet({
               </FieldDescription>
             </Field>
             <Field>
-              <FieldLabel htmlFor="task-intercept-rules">任务级资产拦截 / 允许规则（可选）</FieldLabel>
-              <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
-              <FieldDescription>
-                仅对本任务生效，不写入全局规则。判定顺序：先按「拦截」规则（含全局）匹配，命中即禁止测试；未命中且本任务配置了「允许」规则时，须命中某条允许规则才放行，否则同样不允许测试；未配置任何允许规则则不启用白名单。
-              </FieldDescription>
-            </Field>
-            <Field>
               <FieldLabel htmlFor="llm-profiles">LLM 配置链</FieldLabel>
               <TaskLLMProfileChain
                 profiles={profiles}
@@ -3419,57 +3376,8 @@ function CreateTaskSheet({
             </Field>
 
             <FieldSet className="gap-3">
-              <FieldLegend variant="label">红队专项</FieldLegend>
-              <FieldDescription className="text-destructive">
-                勾选后会按所选来源进行被动发现，可能消耗供应商查询额度与 LLM Token。创建时确认一次授权范围；范围内归属明确的资产自动进入测试，归属存疑的高价值候选由人工复核。
-              </FieldDescription>
-              <label htmlFor="task-redteam-special" className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  id="task-redteam-special"
-                  checked={redTeamSpecialEnabled}
-                  disabled={creating}
-                  onCheckedChange={(checked) => {
-                    const enabled = checked === true;
-                    setRedTeamSpecialEnabled(enabled);
-                    if (!enabled) setCyberspaceProviderIDs([]);
-                  }}
-                />
-                网络空间搜索引擎（实验功能）
-              </label>
-              {redTeamSpecialEnabled && (
-                <div className="grid gap-3 rounded-md border p-3">
-                  <div className="grid gap-2">
-                    <Label htmlFor="task-cyberspace-authorization-scopes">授权范围</Label>
-                    <Textarea
-                      id="task-cyberspace-authorization-scopes"
-                      rows={4}
-                      value={cyberspaceAuthorizationScopes}
-                      disabled={creating}
-                      onChange={(event) => setCyberspaceAuthorizationScopes(event.target.value)}
-                      placeholder={"已授权域名\n已授权 IP\n已授权 CIDR"}
-                      className="font-mono text-sm"
-                    />
-                    <FieldDescription>
-                      每行一项，仅填写已获授权的域名、IP 或 CIDR。范围必须覆盖描述或目标中的起始域名/IP；CDN、WAF 和共享入口地址只作为关联信息。
-                    </FieldDescription>
-                  </div>
-                  <label htmlFor="task-cyberspace-authorization-confirmed" className="flex items-start gap-2 text-sm">
-                    <Checkbox
-                      id="task-cyberspace-authorization-confirmed"
-                      checked={cyberspaceAuthorizationConfirmed}
-                      disabled={creating}
-                      onCheckedChange={(checked) => setCyberspaceAuthorizationConfirmed(checked === true)}
-                    />
-                    <span>
-                      我确认以上范围已获授权，允许 ARTEX-Pro 自动测试范围内归属明确的资产；归属证据不足的疑似资产需人工确认。
-                    </span>
-                  </label>
-                </div>
-              )}
-              <FieldDescription>
-                每个来源每次最多发现 100 条（VirusTotal 最多 40 条），本任务最多保存 500 个候选。FOFA 还提供 ICP、
-                证书组织及被动服务信息。范围内归属明确的资产会自动安排测试；其余有价值线索由人工逐项复核。
-              </FieldDescription>
+              <FieldLegend variant="label">网络空间搜索引擎</FieldLegend>
+              <FieldDescription>选择需要被动发现的搜索来源；候选资产可直接安排测试。</FieldDescription>
               {cyberspaceProviders === null && (
                 <FieldDescription>
                   {cyberspaceProviderError
@@ -3484,10 +3392,7 @@ function CreateTaskSheet({
                     <label
                       key={provider.id}
                       htmlFor={`task-cyberspace-${provider.id}`}
-                      className={cn(
-                        "flex items-center gap-2 rounded-md border px-3 py-2 text-sm",
-                        !redTeamSpecialEnabled && "cursor-not-allowed opacity-50",
-                      )}
+                      className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm"
                     >
                       <Checkbox
                         id={`task-cyberspace-${provider.id}`}
@@ -3495,7 +3400,6 @@ function CreateTaskSheet({
                         disabled={
                           (!provider.asset_lookup_supported && !provider.subdomain_discovery_supported) ||
                           !provider.enabled ||
-                          !redTeamSpecialEnabled ||
                           creating
                         }
                         onCheckedChange={(checked) =>

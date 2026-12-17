@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -280,7 +281,7 @@ func TestCyberspaceConfigKeepsSecretsWriteOnly(t *testing.T) {
 	if err != nil || saved.Revision != 1 || saved.Key == "" || saved.Account == "" {
 		t.Fatal("credentials were not saved")
 	}
-	if info, err := os.Stat(c.keyPath); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(c.keyPath); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatal("wrapping key permissions are not private")
 	}
 	stored, err := json.Marshal(saved)

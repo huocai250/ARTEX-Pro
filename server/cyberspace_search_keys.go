@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 const cyberspaceKeySize = 32
@@ -38,7 +39,10 @@ func readCyberspaceKey(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() != cyberspaceKeySize {
+	// Windows does not expose POSIX permission bits through os.Chmod; the key
+	// directory inherits the ACL of the application data directory there.
+	permissionsExposed := runtime.GOOS != "windows"
+	if !info.Mode().IsRegular() || (permissionsExposed && info.Mode().Perm()&0o077 != 0) || info.Size() != cyberspaceKeySize {
 		return nil, fmt.Errorf("invalid cyberspace credential key file")
 	}
 	return os.ReadFile(path)

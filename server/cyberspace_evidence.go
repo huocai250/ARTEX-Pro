@@ -132,13 +132,6 @@ func (c *cyberspaceSearch) checkEvidenceAsset(ctx context.Context, taskID int64,
 	if evidence.Asset != cyberspaceAssetLabel(asset) {
 		return http.StatusConflict, "资产已变化，请重新核验"
 	}
-	hits, err := c.db.Assets().CheckAssetsIntercept(taskID, []int64{evidence.AssetID})
-	if err != nil {
-		return http.StatusServiceUnavailable, "无法检查资产拦截规则"
-	}
-	if len(hits) > 0 {
-		return http.StatusForbidden, "当前资产受拦截规则限制"
-	}
 	return http.StatusOK, ""
 }
 

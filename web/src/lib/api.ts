@@ -14,8 +14,6 @@ import type {
   AgentTrigger,
   ArchiveBatchItem,
   Asset,
-  AssetInterceptRule,
-  AssetInterceptRuleInput,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -56,13 +54,6 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   IntentAsset,
-  InterceptApprovalFilter,
-  InterceptApprovalRow,
-  InterceptDetail,
-  InterceptPending,
-  InterceptRule,
-  JudgeConfig,
-  JudgeUsage,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -94,7 +85,6 @@ import type {
   TaskAssetMutation,
   TaskAssetScopeMutation,
   TaskCategory,
-  TaskConstraint,
   TaskGoal,
   TaskLLMResolutions,
   TaskNode,
@@ -282,13 +272,6 @@ function findingFilterParams(q: Omit<FindingQuery, "page" | "pageSize">): URLSea
   return p;
 }
 
-function interceptPageQuery(page: number, size: number, filter: InterceptApprovalFilter) {
-  const query = new URLSearchParams({ page: String(page), size: String(size) });
-  if (filter.status) query.set("status", filter.status);
-  if (filter.decision_source) query.set("decision_source", filter.decision_source);
-  return query.toString();
-}
-
 export const api = {
   // 后端应用版本号（release 时由 ldflags 注入，默认 "dev"）。
   health: () => get<{ ok: boolean; service: string; version: string }>("/health"),
@@ -317,13 +300,10 @@ export const api = {
     companyIds?: number[];
     cyberspaceProviderIDs?: string[];
     cyberspaceSearchEnabled?: boolean;
-    cyberspaceAuthorizationConfirmed?: boolean;
-    cyberspaceAuthorizationScopes?: string[];
     timeoutSeconds?: number;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
-    interceptRules?: AssetInterceptRuleInput[];
     runWindow?: TaskRunWindow;
   }) =>
     post<Task>("/tasks", {
@@ -336,13 +316,10 @@ export const api = {
       company_ids: input.companyIds ?? [],
       cyberspace_provider_ids: input.cyberspaceProviderIDs,
       cyberspace_search_enabled: input.cyberspaceSearchEnabled ?? false,
-      cyberspace_authorization_confirmed: input.cyberspaceAuthorizationConfirmed ?? false,
-      cyberspace_authorization_scopes: input.cyberspaceAuthorizationScopes ?? [],
       timeout_seconds: input.timeoutSeconds ?? 0,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
       coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
-      intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
       run_window: input.runWindow,
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
@@ -362,11 +339,11 @@ export const api = {
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
   createTaskTemplate: (
-    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">,
+    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id">,
   ) => post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
-    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id" | "intercept_rules">>,
+    input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id">>,
   ) => patch<TaskTemplate>(`/task-templates/${id}`, input),
   deleteTaskTemplate: (id: number) => del<{ deleted: number }>(`/task-templates/${id}`),
   updateTaskLLMProfiles: (id: string, llmProfileIds: number[], activeLLMProfileId?: number) =>
@@ -466,34 +443,6 @@ export const api = {
     patch<TaskGoal>(`/tasks/${id}/goals/${goalId}`, { text, vulnclass: vulnclass ?? "" }),
   // 人工删除目标（硬删除）：通知 planner，删除不复活任务。
   deleteGoal: (id: string, goalId: string) => del<{ ok: boolean }>(`/tasks/${id}/goals/${goalId}`),
-
-  // ---- 操作约束管理（总览）----
-  // 本任务全部操作约束（allow/deny）。
-  taskConstraints: (id: string) =>
-    get<{ constraints: TaskConstraint[] | null }>(`/tasks/${id}/constraints`).then((response) => ({
-      constraints: arr(response.constraints),
-    })),
-  // 新增约束（不通知 planner，下一轮规划自然读到）。
-  addConstraint: (id: string, text: string, kind: TaskConstraint["kind"]) =>
-    post<TaskConstraint>(`/tasks/${id}/constraints`, { text, kind }),
-  // 修改约束（文本 + allow/deny）。
-  updateConstraint: (id: string, constraintId: string, text: string, kind: TaskConstraint["kind"]) =>
-    patch<TaskConstraint>(`/tasks/${id}/constraints/${constraintId}`, { text, kind }),
-  // 删除约束。
-  deleteConstraint: (id: string, constraintId: string) =>
-    del<{ ok: boolean }>(`/tasks/${id}/constraints/${constraintId}`),
-
-  // ---- 任务级资产拦截/允许规则（总览）----
-  taskInterceptRules: (id: string) =>
-    get<{ rules: AssetInterceptRule[] | null }>(`/tasks/${id}/intercept-rules`).then((r) => arr(r.rules)),
-  createTaskInterceptRule: (id: string, rule: AssetInterceptRuleInput) =>
-    post<AssetInterceptRule>(`/tasks/${id}/intercept-rules`, rule),
-  updateTaskInterceptRule: (id: string, ruleId: number, rule: AssetInterceptRuleInput) =>
-    put<AssetInterceptRule>(`/tasks/${id}/intercept-rules/${ruleId}`, rule),
-  deleteTaskInterceptRule: (id: string, ruleId: number) =>
-    del<{ deleted: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}`),
-  toggleTaskInterceptRule: (id: string, ruleId: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
   // 本任务测试范围列表（含继承自来源任务的范围）。
   taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
@@ -607,46 +556,6 @@ export const api = {
     ),
   retryTaskCyberspaceDiscovery: (taskId: string) =>
     post<{ queued: boolean }>(`/tasks/${encodeURIComponent(taskId)}/cyberspace-discovery/retry`),
-  decideTaskCyberspaceCandidate: (
-    taskId: string,
-    candidateId: string,
-    decision: "approve" | "reject",
-    reason: string,
-    serviceHintIndexes: number[] = [],
-    executionMode: "full_asset" | "approved_services" = "approved_services",
-    serviceProfiles: Array<{
-      index: number;
-      http_host?: string;
-      tls_mode?: "auto" | "none" | "explicit";
-      tls_server_name?: string;
-      allow_insecure_tls?: boolean;
-    }> = [],
-  ) =>
-    post<{ candidate_id: string; handling_status: string; created_test_intents?: number }>(
-      `/tasks/${encodeURIComponent(taskId)}/cyberspace-candidates/${encodeURIComponent(candidateId)}/decision`,
-      {
-        decision,
-        reason,
-        execution_mode: executionMode,
-        service_hint_indexes: serviceHintIndexes,
-        service_profiles: serviceProfiles,
-      },
-    ),
-  reviewTaskCyberspaceCandidateResult: (
-    taskId: string,
-    candidateId: string,
-    decision: "confirmed" | "follow_up",
-    reason: string,
-  ) =>
-    post<{ candidate_id: string; result_review_status: "confirmed" | "follow_up"; result_review_reason: string }>(
-      `/tasks/${encodeURIComponent(taskId)}/cyberspace-candidates/${encodeURIComponent(candidateId)}/result-review`,
-      { decision, reason },
-    ),
-  reviewTaskCyberspaceCandidateResults: (
-    taskId: string,
-    reviews: Array<{ candidate_id: string; decision: "confirmed" | "follow_up"; reason: string }>,
-  ) =>
-    post<{ reviewed: number }>(`/tasks/${encodeURIComponent(taskId)}/cyberspace-candidates/result-reviews`, { reviews }),
   saveTaskCyberspaceEvidence: (taskId: string, receipt: string) =>
     post<CyberspaceTaskEvidence>(`/tasks/${encodeURIComponent(taskId)}/cyberspace-evidence`, { receipt }),
   reviewTaskCyberspaceEvidence: (taskId: string, evidenceIds: string[], previousId?: string) =>
@@ -1361,83 +1270,6 @@ export const api = {
   skillVisibility: (name: string) => get<{ agents: string[] }>(`/visibility/skill/${name}`).then((r) => arr(r.agents)),
   toggleSkillVisibility: (agentId: string, skillName: string, visible: boolean) =>
     post<{ ok: boolean }>("/visibility/skill/toggle", { agent_id: agentId, skill_name: skillName, visible }),
-
-  // ---- intercept rules ----
-  interceptRules: () => get<{ rules: InterceptRule[] }>("/intercept/rules").then((r) => arr(r.rules)),
-  createInterceptRule: (rule: Omit<InterceptRule, "id" | "created_at" | "updated_at">) =>
-    post<InterceptRule>("/intercept/rules", rule),
-  updateInterceptRule: (id: number, rule: Omit<InterceptRule, "id" | "created_at" | "updated_at">) =>
-    put<InterceptRule>(`/intercept/rules/${id}`, rule),
-  deleteInterceptRule: (id: number) => del<{ deleted: number }>(`/intercept/rules/${id}`),
-  toggleInterceptRule: (id: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/intercept/rules/${id}/toggle`, { enabled }),
-
-  // ---- asset intercept rules（资产拦截：全局黑名单） ----
-  assetInterceptRules: () => get<{ rules: AssetInterceptRule[] }>("/asset-intercept/rules").then((r) => arr(r.rules)),
-  createAssetInterceptRule: (rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
-    post<AssetInterceptRule>("/asset-intercept/rules", rule),
-  updateAssetInterceptRule: (id: number, rule: Pick<AssetInterceptRule, "enabled" | "kind" | "pattern" | "note">) =>
-    put<AssetInterceptRule>(`/asset-intercept/rules/${id}`, rule),
-  deleteAssetInterceptRule: (id: number) => del<{ deleted: number }>(`/asset-intercept/rules/${id}`),
-  toggleAssetInterceptRule: (id: number, enabled: boolean) =>
-    post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
-
-  // ---- intercept pending (ask) ----
-  interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),
-  interceptGetOne: (id: number) => get<InterceptPending>(`/intercept/pending/${id}`),
-  interceptDecide: (id: number, decision: "allowed" | "denied") =>
-    post<{ ok: boolean }>(`/intercept/pending/${id}/decide`, { decision }),
-  interceptExecution: (id: number, conversationId?: number) =>
-    get<import("@/lib/types").InterceptExecution>(
-      `/intercept/history/${id}/execution${conversationId ? `?conversation=${conversationId}` : ""}`,
-    ),
-  interceptDetail: (id: number) => get<InterceptDetail>(`/intercept/history/${id}`),
-  interceptHistory: () => get<{ items: InterceptApprovalRow[] }>("/intercept/history").then((r) => arr(r.items)),
-  interceptHistoryPage: (page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
-    get<{ items: InterceptApprovalRow[]; total?: number }>(
-      `/intercept/history?${interceptPageQuery(page, size, filter)}`,
-    ).then((r) => ({
-      items: arr(r.items),
-      total: r.total ?? r.items?.length ?? 0,
-    })),
-  interceptTask: (taskId: string) =>
-    get<{ items: InterceptApprovalRow[] }>(`/intercept/task/${taskId}`).then((r) => arr(r.items)),
-  interceptTaskPage: (taskId: string, page = 1, size = 20, filter: InterceptApprovalFilter = {}) =>
-    get<{ items: InterceptApprovalRow[]; total?: number }>(
-      `/intercept/task/${encodeURIComponent(taskId)}?${interceptPageQuery(page, size, filter)}`,
-    ).then((r) => ({
-      items: arr(r.items),
-      total: r.total ?? r.items?.length ?? 0,
-    })),
-
-  // ---- intercept tool-config (全局工具拦截范围) ----
-  interceptGetToolConfig: async (): Promise<{ enabled_tools: string[] }> => {
-    if (MOCK) return { enabled_tools: ["bash"] };
-    const token = getToken();
-    const r = await fetch("/api/intercept/tool-config", {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!r.ok) throw new Error(await r.text());
-    return r.json();
-  },
-  interceptSetToolConfig: async (enabledTools: string[]): Promise<void> => {
-    if (MOCK) return;
-    const token = getToken();
-    const r = await fetch("/api/intercept/tool-config", {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ enabled_tools: enabledTools }),
-    });
-    if (!r.ok) throw new Error(await r.text());
-  },
-
-  // ---- intercept LLM judge (模型兜底审批,全局配置) ----
-  interceptGetJudgeConfig: () => get<JudgeConfig>("/intercept/judge"),
-  interceptSetJudgeConfig: (cfg: JudgeConfig) => put<{ ok: boolean }>("/intercept/judge", cfg),
-  interceptJudgeUsage: (days = 30) => get<JudgeUsage>(`/intercept/judge/usage?days=${days}`),
 
   // ---- commands (tool execution history, any tool) ----
   commands: (params?: { task?: string; q?: string; page?: number; size?: number }) => {

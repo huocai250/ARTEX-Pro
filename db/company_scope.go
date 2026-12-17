@@ -8,7 +8,6 @@ import (
 	"unicode"
 
 	"golang.org/x/net/idna"
-	"golang.org/x/net/publicsuffix"
 )
 
 // ParsedScope is one parsed asset-scope entry. Its kind selects Domain, Net, or Value.
@@ -212,9 +211,9 @@ func scopeHostname(raw string) (string, error) {
 	return host, nil
 }
 
-// ParseScopeLine classifies and validates one scope line (root domain / IP /
-// CIDR). Guardrails reject bare TLDs and over-broad networks so a rule can never
-// swallow the internet. IP ranges must be expressed as CIDR.
+// ParseScopeLine classifies and validates one scope line (domain / IP / CIDR).
+// 任何合法域名的后缀、任意前缀长度的 CIDR 都会被接受；不做范围宽窄限制。
+// IP ranges must be expressed as CIDR.
 func ParseScopeLine(line string) (ParsedScope, error) {
 	raw := strings.TrimSpace(line)
 	r := ParsedScope{Raw: raw}
@@ -223,13 +222,6 @@ func ParseScopeLine(line string) (ParsedScope, error) {
 	}
 	// CIDR first because URL parsing treats its slash as a path separator.
 	if _, ipnet, err := net.ParseCIDR(raw); err == nil {
-		ones, bits := ipnet.Mask.Size()
-		if bits == 32 && ones < 16 {
-			return r, fmt.Errorf("网段过宽(IPv4 需 >= /16): %s", raw)
-		}
-		if bits == 128 && ones < 32 {
-			return r, fmt.Errorf("网段过宽(IPv6 需 >= /32): %s", raw)
-		}
 		r.Kind, r.Net = "cidr", ipnet.String()
 		return r, nil
 	}
@@ -262,11 +254,8 @@ func ParseScopeLine(line string) (ParsedScope, error) {
 	if strings.Contains(raw, "-") && strings.Count(raw, ".") >= 6 {
 		return r, fmt.Errorf("IP 段请用 CIDR 表示(如 1.2.3.0/24): %s", raw)
 	}
-	// Domain (registrable). Reject bare TLDs / public suffixes.
+	// Domain: 接受任意合法主机名（包括裸 TLD / 公共后缀）。
 	d := DomainKey(host)
-	if suf, icann := publicsuffix.PublicSuffix(d); icann && suf == d {
-		return r, fmt.Errorf("不能用裸 TLD 作为范围: %s", raw)
-	}
 	r.Kind, r.Domain = "domain", d
 	return r, nil
 }

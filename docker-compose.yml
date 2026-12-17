@@ -30,8 +30,8 @@ services:
       ARTEX_ZAP_ENABLED: ${ARTEX_ZAP_ENABLED:-true}
       ARTEX_BUNDLED_MCP_DEFAULTS: ${ARTEX_BUNDLED_MCP_DEFAULTS:-true}
     ports:
-      - "8787:8787"
-      - "127.0.0.1:8788:8788"
+      - "${ARTEX_HTTP_PORT:-8787}:8787"
+      - "127.0.0.1:${ARTEX_INTERNAL_PORT:-8788}:8788"
     volumes:
       # 把数据目录（含 jwt.key、SQLite 等）绑定到项目根目录的 data/，
       # 方便在宿主机直接查看/备份，容器重建也不丢。

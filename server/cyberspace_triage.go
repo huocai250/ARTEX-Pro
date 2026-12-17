@@ -23,7 +23,7 @@ type cyberspaceCandidateListItem struct {
 func (s *Server) cyberspaceAttackSurfaceCandidateListTool() actool.CoreTool {
 	return wrTool(
 		"list_cyberspace_attack_surface_candidates",
-		"列出当前任务中尚未安排测试的网络空间搜索候选。仅用于红队专项 Skill 的优先级评估；来源与域名标签只提供线索，不代表资产在线或存在漏洞。",
+		"列出当前任务中的网络空间搜索候选，可用于查看测试进度或调整优先级。来源与域名标签只提供线索，不代表资产在线或存在漏洞。",
 		objSchema(map[string]any{
 			"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": db.MaxTaskCyberspaceCandidatePage, "description": "每页数量，默认 50"},
 			"offset": map[string]any{"type": "integer", "minimum": 0, "description": "分页偏移量"},
@@ -58,11 +58,11 @@ func (s *Server) cyberspaceAttackSurfaceCandidateListTool() actool.CoreTool {
 				})
 			}
 			return jsonResult(map[string]any{
-				"total_pending": total,
-				"offset":        args.Offset,
-				"limit":         args.Limit,
-				"has_more":      args.Offset+len(items) < total,
-				"candidates":    views,
+				"total_candidates": total,
+				"offset":           args.Offset,
+				"limit":            args.Limit,
+				"has_more":         args.Offset+len(items) < total,
+				"candidates":       views,
 			})
 		},
 	)
@@ -81,16 +81,16 @@ type cyberspaceCandidateReviewInput struct {
 func (s *Server) cyberspaceAttackSurfaceReviewTool() actool.CoreTool {
 	return wrTool(
 		"review_cyberspace_attack_surface_candidates",
-		"保存当前任务候选的优先级分析。该工具不能批准或安排测试；候选必须在详情页经人工复核后确认。只能传入候选列表返回的 candidate_id，不接受任意域名。必须先加载红队专项 Skill。",
+		"保存当前任务候选的优先级分析；schedule=true 时直接把候选加入测试并创建测试意图。只能传入候选列表返回的 candidate_id，不接受任意域名。",
 		objSchema(map[string]any{
 			"reviews": map[string]any{
-				"type": "array", "minItems": 1, "maxItems": db.MaxTaskCyberspaceReviewBatch,
+				"type": "array", "minItems": 1,
 				"items": objSchema(map[string]any{
 					"candidate_id": strParam("候选列表中的 candidate_id"),
 					"priority":     map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}, "description": "基于现有被动证据评估的测试优先级"},
 					"assessment":   strParam("简要说明证据、预期测试价值和不确定性，最多 500 字符"),
-					"schedule":     map[string]any{"type": "boolean", "description": "保留兼容字段，必须为 false；测试确认由人工复核完成"},
-				}, "candidate_id", "priority", "assessment", "schedule"),
+					"schedule":     map[string]any{"type": "boolean", "description": "是否立即安排测试；true 时自动登记候选并创建测试意图"},
+				}, "candidate_id", "priority", "assessment"),
 			},
 		}, "reviews"),
 		func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
@@ -105,7 +105,7 @@ func (s *Server) cyberspaceAttackSurfaceReviewTool() actool.CoreTool {
 			var args struct {
 				Reviews []cyberspaceCandidateReviewInput `json:"reviews"`
 			}
-			if err := json.Unmarshal(raw, &args); err != nil || len(args.Reviews) == 0 || len(args.Reviews) > db.MaxTaskCyberspaceReviewBatch {
+			if err := json.Unmarshal(raw, &args); err != nil || len(args.Reviews) == 0 {
 				return actool.Errorf("候选评估参数无效"), nil
 			}
 			var searchEnabled bool
@@ -117,7 +117,7 @@ SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL
 
 			seen := make(map[string]struct{}, len(args.Reviews))
 			reviews := make([]db.TaskCyberspaceCandidateReview, 0, len(args.Reviews))
-			selected := make([]cyberspaceCandidateReviewInput, 0, db.MaxTaskCyberspaceScheduledBatch)
+			selected := make([]cyberspaceCandidateReviewInput, 0, len(args.Reviews))
 			for _, item := range args.Reviews {
 				id, err := uuid.Parse(strings.TrimSpace(item.CandidateID))
 				if err != nil {
@@ -125,13 +125,9 @@ SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL
 				}
 				item.CandidateID = id.String()
 				item.Assessment = strings.TrimSpace(item.Assessment)
-				if item.Schedule {
-					return actool.Errorf("网络空间候选需要人工复核确认，Worker 不能安排测试"), nil
-				}
 				if len(item.Assessment) == 0 || len([]rune(item.Assessment)) > 500 ||
-					(item.Priority != "high" && item.Priority != "medium" && item.Priority != "low") ||
-					(item.Schedule && item.Priority == "low") {
-					return actool.Errorf("候选优先级或评估理由无效；低优先级候选不能安排测试"), nil
+					(item.Priority != "high" && item.Priority != "medium" && item.Priority != "low") {
+					return actool.Errorf("候选优先级或评估理由无效"), nil
 				}
 				if _, exists := seen[item.CandidateID]; exists {
 					return actool.Errorf("候选 ID 重复: " + item.CandidateID), nil
@@ -142,10 +138,6 @@ SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL
 					selected = append(selected, item)
 				}
 			}
-			if len(selected) > db.MaxTaskCyberspaceScheduledBatch {
-				return actool.Errorf(fmt.Sprintf("单次最多安排 %d 个候选测试", db.MaxTaskCyberspaceScheduledBatch)), nil
-			}
-
 			candidates := make([]db.TaskCyberspaceCandidate, 0, len(selected))
 			for _, item := range selected {
 				candidate, err := s.cyberspace.db.GetTaskCyberspaceCandidate(ctx, run.TaskID, item.CandidateID)
@@ -158,84 +150,65 @@ SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL
 				return actool.Errorf("保存候选评估失败: " + err.Error()), nil
 			}
 			if len(selected) == 0 {
-				_, pending, err := s.cyberspace.db.ListTaskCyberspaceCandidates(ctx, run.TaskID, 1, 0)
+				_, total, err := s.cyberspace.db.ListTaskCyberspaceCandidates(ctx, run.TaskID, 1, 0)
 				if err != nil {
 					return actool.Errorf("读取剩余候选失败: " + err.Error()), nil
 				}
-				return jsonResult(map[string]any{"reviewed": len(reviews), "scheduled": 0, "pending_candidates": pending})
+				return jsonResult(map[string]any{"reviewed": len(reviews), "scheduled": 0, "total_candidates": total})
 			}
 			if task.Store == nil {
 				return actool.Errorf("当前任务缺少测试上下文"), nil
 			}
 
-			_, rawTarget, _, targetOK := parseTarget(task.Description)
-			if !targetOK {
-				_, rawTarget, _, targetOK = parseTarget(task.Goal)
-			}
-			if !targetOK || net.ParseIP(rawTarget) != nil {
-				return actool.Errorf("当前任务原始目标不是可用于域名扩展的域名"), nil
-			}
-			boundary := cyberspacePreviewDomain(rawTarget)
-			if boundary == "" {
-				return actool.Errorf("当前任务原始目标域名无效"), nil
-			}
 			assets := s.cyberspace.db.Assets()
-			globalBlock, err := assets.ListAssetInterceptRules()
-			if err != nil {
-				return actool.Errorf("无法读取全局拦截规则"), nil
-			}
-			taskBlock, taskAllow, err := assets.TaskInterceptRulesSplit(run.TaskID)
-			if err != nil {
-				return actool.Errorf("无法读取任务拦截规则"), nil
-			}
-			blockRules := append(globalBlock, taskBlock...)
-			allowed := make([]db.TaskCyberspaceCandidate, 0, len(candidates))
-			blocked := make([]map[string]string, 0)
-			for _, candidate := range candidates {
-				if !strings.HasSuffix(candidate.Domain, "."+boundary) && !hasOwnershipEvidence(cyberspaceEvidenceSet(candidate.OwnershipEvidence)) {
-					blocked = append(blocked, map[string]string{"candidate_id": candidate.ID, "reason": "缺少单位归属证据"})
-					continue
-				}
-				if decision := db.EvaluateAssetGate(blockRules, taskAllow, []string{candidate.Domain}, nil, nil); !decision.Allowed {
-					blocked = append(blocked, map[string]string{"candidate_id": candidate.ID, "reason": "命中全局或任务拦截规则"})
-					continue
-				}
-				allowed = append(allowed, candidate)
-			}
 
-			registered := make([]db.RegisteredTaskDomain, 0, len(allowed))
-			if len(allowed) > 0 {
-				discovered := make([]db.DiscoveredTaskDomain, 0, len(allowed))
-				for _, candidate := range allowed {
-					discovered = append(discovered, db.DiscoveredTaskDomain{
-						Domain: candidate.Domain, ICP: candidate.ICP, Sources: candidate.Sources,
+			registered := make([]db.RegisteredTaskDomain, 0, len(candidates))
+			seenCandidates := make(map[string]struct{}, len(candidates))
+			for _, candidate := range candidates {
+				if _, seen := seenCandidates[candidate.Domain]; seen {
+					continue
+				}
+				seenCandidates[candidate.Domain] = struct{}{}
+				if ip := net.ParseIP(candidate.Domain); ip != nil {
+					registeredIPs, registerErr := assets.RegisterDiscoveredTaskIPs(run.TaskID, []db.DiscoveredTaskIP{{
+						IP: ip.String(), ICP: candidate.ICP, Sources: candidate.Sources,
 						Relation: candidate.Relation, OwnershipEvidence: candidate.OwnershipEvidence,
-					})
+					}})
+					if registerErr != nil {
+						return actool.Errorf("候选提升到任务范围失败: " + registerErr.Error()), nil
+					}
+					registered = append(registered, registeredIPs...)
+					continue
 				}
-				registered, err = assets.RegisterDiscoveredTaskDomains(run.TaskID, boundary, discovered)
-				if err != nil {
-					return actool.Errorf("候选提升到任务范围失败: " + err.Error()), nil
+				registeredDomains, registerErr := assets.RegisterDiscoveredTaskDomains(run.TaskID, db.DomainKey(candidate.Domain), []db.DiscoveredTaskDomain{{
+					Domain: candidate.Domain, ICP: candidate.ICP, Sources: candidate.Sources,
+					Relation: candidate.Relation, OwnershipEvidence: candidate.OwnershipEvidence,
+				}})
+				if registerErr != nil {
+					return actool.Errorf("候选提升到任务范围失败: " + registerErr.Error()), nil
 				}
-				ids := make([]string, 0, len(allowed))
-				for _, candidate := range allowed {
-					ids = append(ids, candidate.ID)
-				}
-				if err := s.cyberspace.db.MarkTaskCyberspaceCandidatesScheduled(ctx, run.TaskID, ids); err != nil {
-					return actool.Errorf("保存候选安排状态失败: " + err.Error()), nil
-				}
+				registered = append(registered, registeredDomains...)
+			}
+			ids := make([]string, 0, len(candidates))
+			for _, candidate := range candidates {
+				ids = append(ids, candidate.ID)
+			}
+			if err := s.cyberspace.db.MarkTaskCyberspaceCandidatesScheduled(ctx, run.TaskID, ids); err != nil {
+				return actool.Errorf("保存候选安排状态失败: " + err.Error()), nil
 			}
 			priorityByDomain := make(map[string]cyberspaceCandidateReviewInput, len(selected))
 			for i, candidate := range candidates {
+				selected[i].CandidateDomain = candidate.Domain
 				priorityByDomain[candidate.Domain] = selected[i]
 			}
 			created := s.createCyberspaceCandidateIntents(ctx, task, registered, priorityByDomain)
-			_, pending, err := s.cyberspace.db.ListTaskCyberspaceCandidates(ctx, run.TaskID, 1, 0)
+			_, total, err := s.cyberspace.db.ListTaskCyberspaceCandidates(ctx, run.TaskID, 1, 0)
 			if err != nil {
 				return actool.Errorf("读取剩余候选失败: " + err.Error()), nil
 			}
 			return jsonResult(map[string]any{
 				"reviewed": len(reviews), "scheduled": len(registered), "created_test_intents": created,
-				"blocked": blocked, "pending_candidates": pending,
+				"blocked": []map[string]string{}, "total_candidates": total,
 			})
 		},
 	)
@@ -286,15 +259,9 @@ func (s *Server) createCyberspaceCandidateIntents(ctx context.Context, task *Tas
 		if len(review.Services) > 0 || intentExists {
 			review.Services = servicesToSchedule
 		}
-		if review.ExecutionMode == "" {
-			review.ExecutionMode = db.TaskCyberspaceExecutionFullAsset
-		}
+		review.ExecutionMode = db.TaskCyberspaceExecutionFullAsset
 		intentSummary := fmt.Sprintf("对网络空间候选资产 %s 执行安全测试（优先级：%s）", asset.Domain, review.Priority)
-		if review.ExecutionMode == db.TaskCyberspaceExecutionApprovedServices {
-			intentSummary += "；仅测试人工确认的具体服务，不扩展到同主机其他端口或服务"
-		} else {
-			intentSummary += "；按任务授权范围执行完整测试，被动服务记录仅作优先级线索"
-		}
+		intentSummary += "；对已登记服务执行完整测试，被动服务记录仅作优先级线索"
 		intentID, err := task.Store.AddIntent(map[string]any{
 			"summary": intentSummary, "asset_ids": []int64{asset.AssetID}, "source": "cyberspace_search", "scope_host": asset.Domain, "candidate_domain": candidateDomain,
 			"priority": review.Priority, "assessment": review.Assessment, "execution_mode": review.ExecutionMode, "service_hints": review.Services,

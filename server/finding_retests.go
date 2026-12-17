@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -148,7 +147,7 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 // arguments cannot redirect a result into a different finding or conversation.
 func (s *Server) findingRetestTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		roTool("get_finding_retest_context", "读取当前复测会话关联的漏洞证据快照、复测状态、补充说明与当前任务约束。无参数，只能读取本会话。",
+		roTool("get_finding_retest_context", "读取当前复测会话关联的漏洞证据快照、复测状态与补充说明。无参数，只能读取本会话。",
 			objSchema(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 				r, err := s.m.pg.FindingRetestForConversation(ctx, intercept.ConvIDFromContext(ctx))
 				if err != nil {
@@ -157,20 +156,7 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				if r == nil {
 					return actool.Errorf("当前会话未关联复测记录，请从漏洞详情发起复测"), nil
 				}
-				var constraints []db.Constraint
-				f, err := s.m.pg.GetFinding(r.FindingID)
-				if err != nil {
-					return actool.Errorf(err.Error()), nil
-				}
-				if f != nil && f.TaskID != nil {
-					if task, ok := s.m.Task(strconv.FormatInt(*f.TaskID, 10)); ok {
-						constraints, err = task.Store.ListConstraints()
-						if err != nil {
-							return actool.Errorf(err.Error()), nil
-						}
-					}
-				}
-				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
+				return jsonResult(map[string]any{"retest": r})
 			}),
 		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。",
 			objSchema(map[string]any{

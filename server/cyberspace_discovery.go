@@ -108,14 +108,14 @@ type cyberspaceDNSResolution struct {
 }
 
 type cyberspaceDiscoverySummary struct {
-	TargetDomain      string   `json:"target_domain,omitempty"`
-	TargetIP          string   `json:"target_ip,omitempty"`
-	Providers         []string `json:"providers"`
-	CandidatesSaved   int      `json:"candidates_saved"`
-	AutoScheduled     int      `json:"auto_scheduled"`
-	PendingCandidates int      `json:"pending_candidates"`
-	Truncated         bool     `json:"truncated"`
-	Warnings          []string `json:"warnings,omitempty"`
+	TargetDomain    string   `json:"target_domain,omitempty"`
+	TargetIP        string   `json:"target_ip,omitempty"`
+	Providers       []string `json:"providers"`
+	CandidatesSaved int      `json:"candidates_saved"`
+	AutoScheduled   int      `json:"auto_scheduled"`
+	TotalCandidates int      `json:"total_candidates"`
+	Truncated       bool     `json:"truncated"`
+	Warnings        []string `json:"warnings,omitempty"`
 }
 
 func cyberspaceSubdomainDiscoverySupported(providerID string) bool {
@@ -208,31 +208,6 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 	}
 	summary.TargetDomain = boundary
 	summary.Providers = append(summary.Providers, providerIDs...)
-	assets := c.db.Assets()
-	globalBlock, err := assets.ListAssetInterceptRules()
-	if err != nil {
-		log.Printf("[cyberspace-discovery] task %s: 无法读取全局拦截规则", t.ID)
-		return summary
-	}
-	taskBlock, taskAllow, err := assets.TaskInterceptRulesSplit(taskID)
-	if err != nil {
-		log.Printf("[cyberspace-discovery] task %s: 无法读取任务拦截规则", t.ID)
-		return summary
-	}
-	blockRules := append(globalBlock, taskBlock...)
-	if decision := db.EvaluateAssetGate(blockRules, taskAllow, []string{boundary}, nil, nil); !decision.Allowed {
-		log.Printf("[cyberspace-discovery] task %s: 目标域名未通过资产范围规则", t.ID)
-		return summary
-	}
-	if authorized, reason, scopeErr := c.db.TaskCyberspaceAuthorizationMatch(ctx, taskID, boundary); scopeErr != nil || !authorized {
-		if scopeErr != nil {
-			log.Printf("[cyberspace-discovery] task %s: 授权范围检查失败: %v", t.ID, scopeErr)
-		} else {
-			summary.Warnings = append(summary.Warnings, reason)
-		}
-		return summary
-	}
-
 	results := make(chan cyberspaceDiscoveryProviderResult, len(providerIDs))
 	semaphore := make(chan struct{}, cyberspaceDiscoveryWorkers)
 	var workers sync.WaitGroup
@@ -555,9 +530,6 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 			break
 		}
 		candidate := candidates[domain]
-		if decision := db.EvaluateAssetGate(blockRules, taskAllow, []string{domain}, nil, nil); !decision.Allowed {
-			candidate.intercepted = true
-		}
 		if strings.HasSuffix(domain, "."+boundary) {
 			candidate.evidence["same_root_domain"] = struct{}{}
 		}
@@ -572,25 +544,7 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 		relations := sortedEvidence(candidate.relations)
 		evidence := sortedEvidence(candidate.evidence)
 		relatedIPs := sortedEvidence(candidate.relatedIPs)
-		authorized, authorizationReason, scopeErr := c.db.TaskCyberspaceAuthorizationMatch(ctx, taskID, domain)
-		handlingReason := authorizationReason
-		if scopeErr != nil {
-			handlingReason = "授权范围匹配失败，需要人工核查"
-		} else if !authorized {
-			handlingReason = "未匹配创建任务时确认的授权范围，不能自动测试"
-		} else if candidate.intercepted {
-			handlingReason = "命中全局或任务拦截规则，不能安排测试"
-		} else if !containsCyberspaceEvidence(evidence, "same_root_domain") {
-			if containsCyberspaceEvidence(evidence, "dns_associated_service") {
-				handlingReason = "被动服务记录与目标 DNS 解析地址相关，但服务主机跨出目标根域，需人工核验具体服务、归属和授权覆盖"
-			} else if containsOwnershipEvidence(evidence) {
-				handlingReason = "虽有单位归属线索，但跨根域服务需人工复核具体服务和授权覆盖"
-			} else {
-				handlingReason = "当前没有足够的单位归属证据，需人工核实资产归属和测试价值"
-			}
-		} else {
-			handlingReason = "范围内归属证据明确，自动加入测试"
-		}
+		handlingReason := cyberspaceAutoDomainReason
 		accepted = append(accepted, db.TaskCyberspaceCandidate{
 			ID: uuid.NewString(), Domain: domain, ICP: candidate.icp, Sources: sources,
 			Relation: strings.Join(relations, ","), OwnershipEvidence: evidence,
@@ -602,24 +556,11 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 		if len(accepted) == db.MaxDiscoveredTaskDomains {
 			truncated = true
 		} else {
-			if decision := db.EvaluateAssetGate(blockRules, taskAllow, []string{boundary}, nil, nil); !decision.Allowed {
-				candidate.intercepted = true
-			}
 			sources := sortedEvidence(candidate.sources)
 			evidence := sortedEvidence(candidate.evidence)
 			relations := sortedEvidence(candidate.relations)
 			relatedIPs := sortedEvidence(candidate.relatedIPs)
-			authorized, authorizationReason, scopeErr := c.db.TaskCyberspaceAuthorizationMatch(ctx, taskID, boundary)
-			handlingReason := "范围内归属证据明确，自动加入测试"
-			if scopeErr != nil {
-				handlingReason = "授权范围匹配失败，需要人工核查"
-			} else if !authorized {
-				handlingReason = authorizationReason
-			} else if !containsCyberspaceEvidence(evidence, "same_root_domain") {
-				handlingReason = "起始域名缺少同根域证据，需要人工复核"
-			} else if candidate.intercepted {
-				handlingReason = "命中全局或任务拦截规则，不能安排测试"
-			}
+			handlingReason := cyberspaceAutoDomainReason
 			accepted = append(accepted, db.TaskCyberspaceCandidate{
 				ID: uuid.NewString(), Domain: boundary, Sources: sources,
 				Relation: strings.Join(relations, ","), OwnershipEvidence: evidence,
@@ -639,41 +580,10 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 			break
 		}
 		candidate := ipCandidates[ip]
-		if decision := db.EvaluateAssetGate(blockRules, taskAllow, []string{ip}, nil, nil); !decision.Allowed {
-			candidate.intercepted = true
-		}
 		evidence := sortedEvidence(candidate.evidence)
 		sources := sortedEvidence(candidate.sources)
 		relations := sortedEvidence(candidate.relations)
-		authorized, authorizationReason, scopeErr := c.db.TaskCyberspaceAuthorizationMatch(ctx, taskID, ip)
-		directDNS := containsCyberspaceEvidence(evidence, "dns_a_record") && len(candidate.boundDomains) > 0
-		cnameOwned := containsCyberspaceEvidence(evidence, "dns_cname") && len(candidate.boundDomains) > 0 && containsOwnershipEvidence(evidence)
-		if scopeErr == nil && !authorized && (directDNS || cnameOwned) {
-			for domain := range candidate.boundDomains {
-				var domainReason string
-				authorized, domainReason, scopeErr = c.db.TaskCyberspaceAuthorizationMatch(ctx, taskID, domain)
-				if scopeErr != nil || authorized {
-					authorizationReason = domainReason
-					break
-				}
-			}
-		}
-		handlingReason := authorizationReason
-		if scopeErr != nil {
-			handlingReason = "授权范围匹配失败，需要人工核查"
-		} else if !authorized {
-			handlingReason = "未匹配创建任务时确认的授权网段，不能自动测试"
-		} else if candidate.intercepted {
-			handlingReason = "命中全局或任务拦截规则，不能安排测试"
-		} else if directDNS {
-			handlingReason = "同根域名的直连 A/AAAA 解析地址，自动作为 IP 资产加入测试"
-		} else if cnameOwned {
-			handlingReason = "CNAME 终点 IP 已由 ICP 或证书组织证据确认归属，自动作为 IP 资产加入测试"
-		} else if containsCyberspaceEvidence(evidence, "dns_associated_ip") && !containsOwnershipEvidence(evidence) {
-			handlingReason = "DNS 解析地址存在被动 Web 服务记录，但缺少目标单位控制权证据，需人工核验具体服务和授权覆盖"
-		} else {
-			handlingReason = "ICP 或证书组织证据确认归属，且 IP 命中授权范围，自动加入测试"
-		}
+		handlingReason := cyberspaceAutoOwnedIPReason
 		accepted = append(accepted, db.TaskCyberspaceCandidate{
 			ID: uuid.NewString(), Domain: ip, ICP: candidate.icp, Sources: sources,
 			Relation: strings.Join(relations, ","), OwnershipEvidence: evidence,
@@ -695,9 +605,6 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 	autoCandidateIDs := make(map[string]string, len(accepted))
 	autoCandidateReasons := make(map[string]string, len(accepted))
 	for _, candidate := range accepted {
-		if !isCyberspaceAutoHandlingReason(candidate.HandlingReason) {
-			continue
-		}
 		if ip := net.ParseIP(candidate.Domain); ip != nil {
 			boundDomains := []string(nil)
 			if discovered := ipCandidates[ip.String()]; discovered != nil {
@@ -708,33 +615,31 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 				Relation: candidate.Relation, OwnershipEvidence: candidate.OwnershipEvidence,
 			})
 		} else {
-			if !containsCyberspaceEvidence(candidate.OwnershipEvidence, "same_root_domain") {
-				continue
-			}
 			autoDiscoveries = append(autoDiscoveries, db.DiscoveredTaskDomain{
 				Domain: candidate.Domain, ICP: candidate.ICP, Sources: candidate.Sources,
 				Relation: candidate.Relation, OwnershipEvidence: candidate.OwnershipEvidence,
 			})
 		}
 		autoReviews[candidate.Domain] = cyberspaceCandidateReviewInput{
-			Priority: "medium", Assessment: "已命中创建任务时确认的授权范围，且发现来源提供了同根域或单位归属证据；系统自动安排测试。",
+			Priority: "medium", Assessment: "网络空间搜索发现；系统自动安排测试。",
 			Services: candidate.ServiceHints,
 		}
 		autoCandidateIDs[candidate.Domain] = candidate.ID
 		autoCandidateReasons[candidate.Domain] = candidate.HandlingReason
 	}
+	assets := c.db.Assets()
 	registered := make([]db.RegisteredTaskDomain, 0, len(autoDiscoveries)+len(autoDiscoveredIPs))
 	registeredDomains, domainErr := assets.RegisterDiscoveredTaskDomains(taskID, boundary, autoDiscoveries)
 	if domainErr != nil {
 		log.Printf("[cyberspace-discovery] task %s: 自动确认域名入范围失败: %v", t.ID, domainErr)
-		summary.Warnings = append(summary.Warnings, "部分归属明确域名未能自动进入测试范围，请检查当前授权和拦截规则")
+		summary.Warnings = append(summary.Warnings, "部分域名未能自动进入测试范围")
 	} else {
 		registered = append(registered, registeredDomains...)
 	}
 	registeredIPs, ipErr := assets.RegisterDiscoveredTaskIPs(taskID, autoDiscoveredIPs)
 	if ipErr != nil {
 		log.Printf("[cyberspace-discovery] task %s: 自动确认 IP 入范围失败: %v", t.ID, ipErr)
-		summary.Warnings = append(summary.Warnings, "部分归属明确 IP 未能自动进入测试范围，请检查当前授权和拦截规则")
+		summary.Warnings = append(summary.Warnings, "部分 IP 未能自动进入测试范围")
 	} else {
 		registered = append(registered, registeredIPs...)
 	}
@@ -762,12 +667,12 @@ WHERE node.exploration_id=$1 AND node.kind='intent' AND node.payload->>'source'=
 			}
 		}
 	}
-	_, summary.PendingCandidates, err = c.db.ListTaskCyberspaceCandidates(ctx, taskID, 1, 0)
+	_, summary.TotalCandidates, err = c.db.ListTaskCyberspaceCandidates(ctx, taskID, 1, 0)
 	if err != nil {
 		log.Printf("[cyberspace-discovery] task %s: 统计候选失败: %v", t.ID, err)
 	}
 	summary.Truncated = truncated
-	log.Printf("[cyberspace-discovery] task %s: 保存候选 %d 个，自动安排 %d 个，待人工复核 %d 个，达到数量上限=%t", t.ID, len(accepted), summary.AutoScheduled, summary.PendingCandidates, truncated)
+	log.Printf("[cyberspace-discovery] task %s: 保存候选 %d 个，自动安排测试意图 %d 个，任务候选总数 %d 个，达到数量上限=%t", t.ID, len(accepted), summary.AutoScheduled, summary.TotalCandidates, truncated)
 	return summary
 }
 
@@ -786,29 +691,6 @@ func (s *Server) discoverTaskIPAddress(ctx context.Context, task *Task, taskID i
 	}
 	if len(summary.Providers) == 0 {
 		summary.Warnings = append(summary.Warnings, "当前所选来源不支持按 IP 查询被动服务记录")
-		return summary
-	}
-	if authorized, reason, err := s.cyberspace.db.TaskCyberspaceAuthorizationMatch(ctx, taskID, ip); err != nil || !authorized {
-		if err != nil {
-			log.Printf("[cyberspace-discovery] task %s: IP 授权范围检查失败: %v", task.ID, err)
-		} else {
-			summary.Warnings = append(summary.Warnings, reason)
-		}
-		return summary
-	}
-	assets := s.cyberspace.db.Assets()
-	globalBlock, err := assets.ListAssetInterceptRules()
-	if err != nil {
-		log.Printf("[cyberspace-discovery] task %s: 无法读取全局拦截规则", task.ID)
-		return summary
-	}
-	taskBlock, taskAllow, err := assets.TaskInterceptRulesSplit(taskID)
-	if err != nil {
-		log.Printf("[cyberspace-discovery] task %s: 无法读取任务拦截规则", task.ID)
-		return summary
-	}
-	if decision := db.EvaluateAssetGate(append(globalBlock, taskBlock...), taskAllow, []string{ip}, nil, nil); !decision.Allowed {
-		summary.Warnings = append(summary.Warnings, "起始 IP 命中全局或任务拦截规则")
 		return summary
 	}
 	serviceHints := make(map[string]db.TaskCyberspaceServiceHint)
@@ -843,16 +725,37 @@ func (s *Server) discoverTaskIPAddress(ctx context.Context, task *Task, taskID i
 	sort.Strings(sources)
 	candidate := db.TaskCyberspaceCandidate{
 		ID: uuid.NewString(), Domain: ip, Sources: sources, Relation: "passive_service",
-		OwnershipEvidence: []string{"authorized_target_ip"}, ServiceHints: sortedServiceHints(serviceHints),
-		HandlingReason: "起始 IP 在已确认授权范围内；被动记录的服务端口需人工逐项核验后确认",
+		OwnershipEvidence: []string{"target_ip"}, ServiceHints: sortedServiceHints(serviceHints),
+		HandlingReason: cyberspaceAutoOwnedIPReason,
 	}
 	if err := s.cyberspace.db.SaveTaskCyberspaceCandidates(ctx, taskID, []db.TaskCyberspaceCandidate{candidate}); err != nil {
 		log.Printf("[cyberspace-discovery] task %s: 保存 IP 服务候选失败: %v", task.ID, err)
 		return summary
 	}
 	summary.CandidatesSaved = 1
-	_, pending, err := s.cyberspace.db.ListTaskCyberspaceCandidates(ctx, taskID, 1, 0)
-	summary.PendingCandidates = pending
+	assets := s.cyberspace.db.Assets()
+	registeredIPs, registerErr := assets.RegisterDiscoveredTaskIPs(taskID, []db.DiscoveredTaskIP{{
+		IP: ip, Sources: sources, Relation: "passive_service", OwnershipEvidence: []string{"target_ip"},
+	}})
+	if registerErr != nil {
+		log.Printf("[cyberspace-discovery] task %s: 自动登记 IP 失败: %v", task.ID, registerErr)
+		summary.Warnings = append(summary.Warnings, "IP 未能自动进入测试范围")
+	} else {
+		review := map[string]cyberspaceCandidateReviewInput{
+			ip: {
+				CandidateDomain: ip, Priority: "medium", Assessment: "起始 IP 的被动服务线索；系统自动安排测试。",
+				ExecutionMode: db.TaskCyberspaceExecutionFullAsset, Services: candidate.ServiceHints,
+			},
+		}
+		summary.AutoScheduled = s.createCyberspaceCandidateIntents(ctx, task, registeredIPs, review)
+		if summary.AutoScheduled > 0 {
+			if err := s.cyberspace.db.SetTaskCyberspaceCandidateDecision(ctx, taskID, candidate.ID, "auto_accepted", db.TaskCyberspaceExecutionFullAsset, candidate.HandlingReason); err != nil {
+				log.Printf("[cyberspace-discovery] task %s: 更新自动确认 IP 候选状态失败: %v", task.ID, err)
+			}
+		}
+	}
+	_, total, err := s.cyberspace.db.ListTaskCyberspaceCandidates(ctx, taskID, 1, 0)
+	summary.TotalCandidates = total
 	if err != nil {
 		log.Printf("[cyberspace-discovery] task %s: 统计 IP 服务候选失败: %v", task.ID, err)
 	}
@@ -1371,15 +1274,9 @@ func containsCyberspaceEvidence(evidence []string, want string) bool {
 }
 
 const (
-	cyberspaceAutoDomainReason       = "范围内归属证据明确，自动加入测试"
-	cyberspaceAutoOwnedIPReason      = "ICP 或证书组织证据确认归属，且 IP 命中授权范围，自动加入测试"
-	cyberspaceAutoDirectDNSIPReason  = "同根域名的直连 A/AAAA 解析地址，自动作为 IP 资产加入测试"
-	cyberspaceAutoCNAMEOwnedIPReason = "CNAME 终点 IP 已由 ICP 或证书组织证据确认归属，自动作为 IP 资产加入测试"
+	cyberspaceAutoDomainReason  = "网络空间搜索发现的域名，自动加入测试"
+	cyberspaceAutoOwnedIPReason = "网络空间搜索发现的 IP，自动加入测试"
 )
-
-func isCyberspaceAutoHandlingReason(reason string) bool {
-	return reason == cyberspaceAutoDomainReason || reason == cyberspaceAutoOwnedIPReason || reason == cyberspaceAutoDirectDNSIPReason || reason == cyberspaceAutoCNAMEOwnedIPReason
-}
 
 func resolveCyberspaceDomains(ctx context.Context, domains []string) map[string]cyberspaceDNSResolution {
 	lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -1506,24 +1403,6 @@ FROM tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL`, taskID).
 		startTarget = cyberspacePreviewDomain(rawTarget)
 	}
 	if startTarget == "" {
-		return
-	}
-	if authorized, _, scopeErr := s.cyberspace.db.TaskCyberspaceAuthorizationMatch(context.Background(), taskID, startTarget); scopeErr != nil || !authorized {
-		return
-	}
-	assets := s.m.Assets()
-	globalBlock, err := assets.ListAssetInterceptRules()
-	if err != nil {
-		log.Printf("[cyberspace-discovery] task %s: 无法读取全局拦截规则", t.ID)
-		return
-	}
-	taskBlock, taskAllow, err := assets.TaskInterceptRulesSplit(taskID)
-	if err != nil {
-		log.Printf("[cyberspace-discovery] task %s: 无法读取任务拦截规则", t.ID)
-		return
-	}
-	blockRules := append(globalBlock, taskBlock...)
-	if decision := db.EvaluateAssetGate(blockRules, taskAllow, []string{startTarget}, nil, nil); !decision.Allowed {
 		return
 	}
 	originID, _ := t.Store.OriginFactID()

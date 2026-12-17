@@ -64,10 +64,6 @@ type ToolSet struct {
 	// auto-scope hook (insertAssets) is skipped, and add_task_scope/list_untested_assets
 	// are filtered out of the agent's tool list. The scope field stays regardless.
 	coverageDisabled bool
-	// approvedServices only exists for an approved_services cyberspace intent. It
-	// feeds the profile-aware request tool; full_asset runs intentionally leave it
-	// empty so their normal testing capability is unchanged.
-	approvedServices []approvedTaskService
 	// wafProbeResults makes a successful wafw00f probe idempotent for one Work.
 	// Repeating its active fingerprint requests would add detection noise without
 	// producing additional evidence for the same service.
@@ -185,10 +181,6 @@ func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
 // either way, because task_scope is the task's range boundary (the filter basis for
 // asset queries), not merely a coverage denominator.
 func (t *ToolSet) SetCoverageEnabled(enabled bool) { t.coverageDisabled = !enabled }
-
-func (t *ToolSet) SetApprovedTaskServices(services []approvedTaskService) {
-	t.approvedServices = append([]approvedTaskService(nil), services...)
-}
 
 // CoverageDisabled reports whether the coverage feature is off for this task.
 func (t *ToolSet) CoverageDisabled() bool { return t.coverageDisabled }
@@ -331,7 +323,7 @@ func (t *ToolSet) writeExpTool(name, desc string, schema map[string]any, run fun
 
 // needExploration wraps a handler so it only runs with an exploration store.
 // Tools that degrade more usefully than "unavailable" (report_finding points at
-// add_task_hint, set_goals/set_constraints at the task itself) keep their own
+// add_task_hint, set_goals at the task itself) keep their own
 // bespoke guard instead.
 func (t *ToolSet) needExploration(name string, run func(context.Context, json.RawMessage) (actool.Result, error)) func(context.Context, json.RawMessage) (actool.Result, error) {
 	return func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
@@ -530,9 +522,9 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// summaries in a separate field so their intents never enter this task's
 	// frontier or get mistaken for locally claimable work.
 	out["related_tasks"] = t.relatedTaskOverviews()
-	// coverage：授权范围与粗略的资产测试覆盖度参考——范围(task_scope)内的资产里，被 fact 碰过的
+	// coverage：登记范围与粗略的资产测试覆盖度参考——范围(task_scope)内的资产里，被 fact 碰过的
 	// 占比 + by_type(按类型的 总数/已测)。要看未测的具体资产由 agent 按需调 list_untested_assets 自行判断。仅任务上下文有。
-	// 资产覆盖度功能关闭时(coverageDisabled)：仍保留授权范围与 host_count，
+	// 资产覆盖度功能关闭时(coverageDisabled)：仍保留登记范围与 host_count，
 	// 丢弃 denominator/tested/pct/by_type/note 等覆盖度度量，避免污染上下文、也不诱导
 	// 已隐藏的 add_task_scope/list_untested_assets。
 	if t.as != nil && t.ts != nil && t.taskID > 0 {
@@ -1165,21 +1157,6 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		priority = 5
 	}
 	anchors := pidList(it.AssetIDs)
-	// 资产拦截：意图绑定的资产若命中系统资产拦截规则，则禁止下发该意图。
-	if t.as != nil && len(anchors) > 0 {
-		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
-		if err != nil {
-			return 0, fmt.Errorf("资产拦截校验失败：%w", err)
-		}
-		if len(hits) > 0 {
-			var b strings.Builder
-			fmt.Fprintf(&b, "意图「%s」绑定的资产未通过测试范围校验，请停止对相关资产进行测试：", it.Summary)
-			for _, h := range hits {
-				fmt.Fprintf(&b, "\n - %s", h.Describe())
-			}
-			return 0, fmt.Errorf("%s", b.String())
-		}
-	}
 	payload := map[string]any{"summary": it.Summary}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
@@ -1650,80 +1627,6 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 					return actool.Errorf(e), nil
 				}
 				return actool.Text(fmt.Sprintf("goal added: %d", ids[0])), nil
-			}
-			out := map[string]any{"ids": ids}
-			if len(errs) > 0 {
-				out["errors"] = errs
-			}
-			return jsonResult(out)
-		})
-}
-
-type constraintItem struct {
-	Text string `json:"text"`
-	Type string `json:"type"` // allow | deny
-}
-
-// addOneConstraint 落一条操作约束到 task_constraints。origin 取 t.worker(缺省 system):
-// 拆解器写 "goals"、主 agent 写 "human"。
-func (t *ToolSet) addOneConstraint(it constraintItem) (int64, error) {
-	text := strings.TrimSpace(it.Text)
-	if text == "" {
-		return 0, fmt.Errorf("text 不能为空")
-	}
-	kind := strings.TrimSpace(strings.ToLower(it.Type))
-	if kind == "" {
-		kind = "deny" // 默认按禁止处理:未标注类型时更保守
-	}
-	if kind != "allow" && kind != "deny" {
-		return 0, fmt.Errorf("type 必须是 allow 或 deny")
-	}
-	return t.ts.AddConstraint(kind, text, t.worker)
-}
-
-// setConstraints 给【本任务】新增操作约束(allow=允许做什么 / deny=禁止做什么)。既是目标
-// 拆解器 round-0 抽约束的提交工具,也是主 agent 运行时补约束的工具——同一受管工具,可在 web
-// 端改描述/schema、按 agent 绑定。约束会被注入 planner/worker 的系统提示以约束探索边界。
-func (t *ToolSet) setConstraints() actool.CoreTool {
-	return writeTool("set_constraints",
-		"给【本任务】新增操作约束,用来框定探索边界:type=allow(允许做的操作)或 deny(禁止做的操作)。\n"+
-			"约束=对『可以/不可以做哪些操作』的规定(如『仅测当前端口,不扫其他端口』『禁止对生产库做写操作』『只允许被动侦察』),不是目标、也不是攻击步骤。\n"+
-			"★优先批量:多条放进 constraints 数组一次提交,返回 ids 与之等长同序(失败项 id=0,详情见 errors)。单条则省略 constraints 直接给顶层 text/type。\n"+
-			"只登记任务目标/描述里【明确写出】的约束,不要臆造;拿不准类型时用 deny(更保守)。",
-		obj(map[string]any{
-			"constraints": map[string]any{"type": "array", "description": "【优先用这个】要新增的约束数组,按顺序处理。每个元素:text(必填,一条约束)+ type(allow|deny)。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
-			"text":        str("[单条] 一条操作约束的内容"),
-			"type":        str("[单条] allow(允许)或 deny(禁止);缺省按 deny 处理"),
-		}),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
-			if t.ts == nil {
-				return actool.Errorf("set_constraints 未启用: ExplorationStore 未初始化"), nil
-			}
-			var a struct {
-				Constraints    []constraintItem `json:"constraints"`
-				constraintItem                  // 单条模式:顶层 text/type
-			}
-			_ = json.Unmarshal(in, &a)
-			batch := len(a.Constraints) > 0
-			items := a.Constraints
-			if !batch {
-				items = []constraintItem{a.constraintItem}
-			}
-			ids := make([]int64, len(items))
-			errs := map[string]string{}
-			for i, it := range items {
-				id, err := t.addOneConstraint(it)
-				if err != nil {
-					errs[strconv.Itoa(i)] = err.Error()
-					continue
-				}
-				ids[i] = id
-			}
-			if !batch { // 单条:保持简单返回
-				if e, bad := errs["0"]; bad {
-					return actool.Errorf(e), nil
-				}
-				return actool.Text(fmt.Sprintf("constraint added: %d", ids[0])), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {

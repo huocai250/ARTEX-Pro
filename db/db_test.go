@@ -120,8 +120,6 @@ func TestSeedNewDeploymentRuntimeDefaults(t *testing.T) {
 		"traffic_capture",
 		"agent_traffic_binding",
 		"web_search_enabled",
-		"constraints_inject_planner",
-		"constraints_inject_worker",
 	} {
 		var value string
 		if err := tx.QueryRow(`SELECT value FROM settings WHERE key=$1`, key).Scan(&value); err != nil {

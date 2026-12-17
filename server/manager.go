@@ -284,6 +284,9 @@ const (
 	// agent(planner/worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction。
 	// 每 run 读一次,切换只影响之后启动的 run。
 	settingNoaCompaction = "noa_compaction"
+	settingAutoSurface   = "auto_surface_enabled"
+	settingAutoAdvisor   = "auto_advisor_enabled"
+	settingAutoChain     = "auto_chain_enabled"
 	// defaultWebSearchBackend is used when web search is on but no backend was picked.
 	defaultWebSearchBackend = "ddgs"
 	// deepSeekWebSearchBackend borrows the active LLM profile instead of its own
@@ -514,6 +517,12 @@ func (m *Manager) NoaCompactionEnabled() bool {
 func (m *Manager) SetNoaCompaction(on bool) error {
 	return m.pg.SetBool(settingNoaCompaction, on)
 }
+
+// AutoSurfaceEnabled / AutoAdvisorEnabled default on; AutoChainEnabled defaults off.
+// They are read on every planner round so changes apply without rebuilding agents.
+func (m *Manager) AutoSurfaceEnabled() bool { return m.pg.GetBool(settingAutoSurface, true) }
+func (m *Manager) AutoAdvisorEnabled() bool { return m.pg.GetBool(settingAutoAdvisor, true) }
+func (m *Manager) AutoChainEnabled() bool   { return m.pg.GetBool(settingAutoChain, false) }
 
 // LLMPoolEnabled reports whether LLM failover ("轮询") is on (默认关；
 // settings.llm_pool_enabled). Read when the provider chain is built (applyLLM),

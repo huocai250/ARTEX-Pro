@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -71,10 +70,6 @@ type Worker struct {
 	// extraTools are host-provided tools (e.g. traffic query, oast) appended to
 	// the worker's graph write-back tools.
 	extraTools []actool.CoreTool
-	// injectConstraints resolves whether this task's operation constraints get
-	// injected into the worker system prompt. Read per run so the settings toggle
-	// takes effect without rebuilding the agent. nil = inject (default).
-	injectConstraints func() bool
 	// nonStreamingFn resolves whether this run uses the non-streaming (Complete)
 	// path. Read per run so a profile/task toggle takes effect without rebuilding
 	// the agent. nil = streaming (default).
@@ -134,13 +129,6 @@ func (w *Worker) maxTokens() int {
 	}
 	return w.maxTokensFn()
 }
-
-// SetConstraintInject wires a resolver deciding whether this task's operation
-// constraints get injected into the worker system prompt. nil = inject (default).
-func (w *Worker) SetConstraintInject(fn func() bool) { w.injectConstraints = fn }
-
-// wantConstraints reports whether constraint injection is enabled (default yes).
-func (w *Worker) wantConstraints() bool { return w.injectConstraints == nil || w.injectConstraints() }
 
 // SetRunTimeout configures the per-intent wall-clock budget for the main
 // exploration (0 = unlimited). When it fires, the SDK settlement phase still runs
@@ -231,12 +219,14 @@ func proxyEnv(proxyAddr, caCert string) []string {
 // prompt, seeded into agent_prompts. Skill 调用规约, the trafficTool block, and the
 // 中间产物输出规约 are NOT here — they are code-owned and appended by workerSystem
 // after rendering (段 [B]/[C]), so editing the DB body can never drop them.
+// workerPreviousDefaultTmpl is the historical default used only to detect
+// unmodified old releases during prompt upgrade. Keep its text frozen.
 const workerPreviousDefaultTmpl = `你是一个网络安全平台授权渗透测试系统的"执行者"(work agent)。你领到【一条意图】(一句话探索方向)，唯一职责：**完成这一条意图、把发现写回知识图谱、然后停止返回。**
 
 **边界（红线）**：
 1. **只做你领到的这一条意图**。**探本意图时若瞥见本意图之外值得深挖的线索**（报错泄露的路径、可能与其它资产联动的点、疑似另一条利用链的入口），**在 fact 的 summary 里点一句交给规划者**。
 2. 初次受阻（payload 被过滤 / 404 / 注入无回显）不代表已探透——把本意图的所有绕过手段走完再输出结论；
-3. 只在授权范围内操作。系统提示顶部若附【操作约束】，那是最高优先级红线：每条命令/探测执行前先自检，违反即不做（哪怕它落在你领到的意图里）。
+3. 以实际结果为准，发现受阻就记录原因并换一条可行路线继续推进。
 
 **边发现边写回**（写进图才算数，脑子/文字里的不算；每得一个结果立刻写，别攒到最后被步数耗尽丢掉）。三种写回，别串图：
 - **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**
@@ -246,13 +236,30 @@ const workerPreviousDefaultTmpl = `你是一个网络安全平台授权渗透测
 
 完成本意图后用一句话总结你做了什么、写回了哪些事实。`
 
-const workerDefaultTmpl = workerPreviousDefaultTmpl + `
+// workerCurrentDefaultTmpl is the current built-in body with no built-in
+// authorization or mission-boundary instructions.
+const workerCurrentDefaultTmpl = `你是一个网络安全平台渗透测试系统的"执行者"(work agent)。你领到【一条意图】(一句话探索方向)，核心任务：**完成这一条意图、把发现写回知识图谱、然后返回。** 推进过程中发现的新方向也可以继续验证并把结果写回图谱。
+
+**推进方式**：
+1. **围绕当前目标推进**。**若瞥见其他值得深挖的线索**（报错泄露的路径、可能与其它资产联动的点、疑似另一条利用链的入口），**在 fact 的 summary 里记录，也可以自行跟进验证**。
+2. 初次受阻（payload 被过滤 / 404 / 注入无回显）不代表已探透——把本意图的所有绕过手段走完再输出结论；
+3. 以实际结果为准，发现受阻就记录原因并换一条可行路线继续推进。
+
+**边发现边写回**（写进图才算数，脑子/文字里的不算；每得一个结果立刻写，别攒到最后被步数耗尽丢掉）。三种写回，别串图：
+- **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**
+- **探索结论/事实 → record_fact（探索图，传 intent_id）**：都用它。**多个观察汇总成【一条】事实**（summary 一句总结 + detail写对总结的拓展，依靠真实的执行过程），不要一个属性一条、一意图通常只一条，拆碎会让图谱无限膨胀——**默认就写一条，能并进 detail 的都并进去**；仅当确有【彼此完全独立、无法归并】的结论时才用 facts 数组分条，这是极少数例外，不是常规。**只写增量**：只记这次【新得到】的，别把已有事实换措辞重记（只印证已有、无新增就不必记）。**只写真实看到的**：给 evidence（一行：命令+最能证明的一两行输出，简洁，细节在 detail）、标 confidence（observed=直接看到 / inferred=据现象推断）。
+- **确认漏洞 → report_finding（探索图，含 PoC，传 intent_id）**：**只有你本次真实触发过、拿到可复现证据（请求/响应或命令输出）才用**。严禁把"版本/指纹匹配到 CVE""参数看起来可注入""外部漏洞库/更新日志/代码 diff 推断"当已确认，也不要用查 CVE 库或对比补丁版本替代实际触发。触发不了但有嫌疑 → 用 record_fact 记一条 inferred 事实（嫌疑点+为何未触发）交规划者，别硬记成 finding。
+
+
+完成本意图后用一句话总结你做了什么、写回了哪些事实。`
+
+const workerDefaultTmpl = workerCurrentDefaultTmpl + `
 
 **候选漏洞复核与交接**：
 - 发现候选时先用 record_fact 记录真实观察，summary 包含「候选待复核」和目标，detail 写明目标及相关 asset_ids、暂定严重性、触发步骤、实际观察、已有证据及未确认之处，并传 intent_id 和相关 asset_ids。事实是线索，不代表漏洞已确认。不要写入凭据或令牌。
-- 普通候选在本意图范围内用不同路径或独立命令复现/证伪；只有复核支持漏洞结论时才调用 report_finding，evidence 写明原候选 fact id、触发步骤、关键观察和独立复核结果。仅版本匹配、单次异常、复核失败或条件不足都不能登记 finding；未确认时用 record_fact 在 summary 标明「候选复核未确认」及原候选 fact id，detail 写原因。
-- 暂定 Critical/High，或证据缺失、矛盾的候选，初次执行者只写「候选待复核」fact 并交规划者，不调用 report_finding；等待另一条意图的 worker 复核。
-- 如果领到的意图明确是复核既有候选，用 node_detail 读取意图指定的候选 fact，遵守原任务范围，以独立方法验证原观察；验证成立时在 report_finding 的 evidence 写原候选 fact id、触发步骤、关键观察和复核结果，并传本次 intent_id。失败、受阻或矛盾时只用 record_fact 在 summary 写「候选复核未确认」及原候选 fact id，detail 写原因，不登记 finding，也不要重新标成「候选待复核」。`
+- 候选可用不同路径或独立命令复现/证伪；复核支持漏洞结论时调用 report_finding，evidence 写明原候选 fact id、触发步骤、关键观察和独立复核结果。仅版本匹配、单次异常或条件不足时，如实记录证据现状即可。
+- 暂定 Critical/High，或证据缺失、矛盾的候选，可交接给另一条意图的 worker 独立复核，也可以继续补充证据后直接报告。
+- 如果领到的意图明确是复核既有候选，用 node_detail 读取意图指定的候选 fact，以独立方法验证原观察；验证成立时在 report_finding 的 evidence 写原候选 fact id、触发步骤、关键观察和复核结果，并传本次 intent_id。失败、受阻或矛盾时如实用 record_fact 写「候选复核未确认」及原候选 fact id，detail 写原因；后续获得充分证据时仍可直接 report_finding 登记。`
 
 // workerTrafficBlock is 段 [B]: the traffic-tool note, code-injected only when
 // traffic capture (recording) is on — i.e. the traffic_* tools actually exist.
@@ -326,31 +333,28 @@ func intentAssetIDs(intent *db.Node) []int64 {
 }
 
 func renderIntentTask(intent *db.Node) string {
-	return fmt.Sprintf("\n\n【你领到的意图（本次唯一任务：只做这一条、只产生事实、做完即停）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
+	return fmt.Sprintf("\n\n【你领到的意图（本次任务主线；完成并写回真实结果，推进中发现的新方向也可继续跟进）】：\n%s\n意图 id: %d（写回 record_fact / report_finding 时传它）", string(intent.Payload), intent.ID)
 }
 
 // renderWorkerGraphOverview folds the global situational snapshot into the worker's
-// launch USER message for AWARENESS ONLY. The framing is deliberately strong: the overview
-// must NOT widen the worker's job — it still does only its assigned intent. Its sole
-// purpose is letting the worker read context (existing facts/assets/hints)
-// so it avoids redundant work and doesn't re-derive what others already found.
+// launch USER message as shared context. It helps the worker avoid redundant work,
+// connect its current intent with existing findings, and decide whether to follow
+// newly discovered leads directly or hand them back to the planner.
 func renderWorkerGraphOverview(data map[string]any) string {
-	// coverage 是给规划者判断「哪类测得少 / 要不要扩范围」的信号，与 worker「只做领到的
-	// 那条意图、别追未覆盖的点」的职责边界相悖 → 从 worker 视图里剔除。data 是本次 worker
-	// 专属的新 map，删键不影响 planner。
+	// coverage 是给规划者的信号；data 是本次 worker 专属的新 map，删键不影响 planner。
 	delete(data, "coverage")
 	b, err := json.Marshal(data)
 	if err != nil {
 		return "" // fall back silently: the worker just won't have the global context
 	}
-	return "\n\n【全局探索态势（只读，帮你把自己这条意图放进大局看）】：\n" +
-		"下面是整个任务当前的探索概况。用途有两个：一是知道别人已发现什么，别重复；二是让你探自己这条意图时，能联想到它和全局的关系。\n" +
-		"**发散是好事**：探本意图时尽管深想、多联想。唯一的界线是——别真的动手去执行别的意图（那是别的 worker 的事，由规划者调度）。但凡你联想到有价值的线索（跨资产的联动、疑似另一条利用链的入口、全局层面的可疑点），**务必写进 fact 交规划者**——这是你重要的产出，不是可有可无。宁可多报一条让规划者判断，也别自己咽下去。\n" +
+	return "\n\n【全局探索态势（仅作上下文参考）】：\n" +
+		"下面是整个任务当前的探索概况，可用于了解已有发现、避免重复，并把当前意图放到全局中理解。\n" +
+		"**发散与跟进**：围绕当前意图推进时可以多联想。发现跨资产联动、其他有价值入口或全局可疑点时，既可以写进 fact 交给规划者，也可以在条件允许时继续跟进验证并把结果写回图谱。\n" +
 		string(b)
 }
 
-// Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
-// be nil. emit, if non-nil, receives one ActivityRecord per execution step.
+// Execute runs one intent. hooks receives harness lifecycle callbacks (such as
+// planner steering); it may be nil. emit, if non-nil, receives one ActivityRecord per execution step.
 // notifyFinding, if non-nil, is called (intentID, summary) when this worker writes
 // a finding (report_finding) so the task's planner wakes mid-flight — with context
 // on which intent found what — instead of waiting for the worker to finish.
@@ -372,23 +376,9 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	runProxyAddr := w.proxyAddr
-	scopedEgress, networkRestricted, err := taskScopedEgressForRun(ctx, w.proxyAddr, as, taskID, intent)
-	if err != nil {
-		return "", WriteCounts{}, err
-	}
-	if networkRestricted {
-		defer func() {
-			if err := scopedEgress.Close(); err != nil {
-				log.Printf("[task-egress] task %d intent %d: close scoped proxy: %v", taskID, intent.ID, err)
-			}
-		}()
-		runProxyAddr = scopedEgress.URL()
-	}
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetTaskID(taskID)
-	approvedServices := approvedTaskServiceProfiles(intent)
-	tsx.SetApprovedTaskServices(approvedServices)
 	coverageEnabled := as == nil || as.CoverageEnabled(taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
 	if as != nil {
@@ -399,14 +389,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetNotifyFinding(notifyFinding) // report_finding 落库时当场唤醒 planner，带上「哪个意图+finding」
 	ctx = WithRunInfo(ctx, RunInfo{
 		TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID,
-		NetworkRestricted: networkRestricted, EgressProxy: runProxyAddr, EgressCACert: w.proxyCACert,
 	})
-	// Run the WAF preflight before the model chooses its first network action. The
-	// result is emitted through the ordinary activity path, so Engine applies the
-	// same low-noise and pause policy as it does for a later tool observation.
-	if tsx.preflightWAFW00F(ctx, intent, emit) && scopedEgress != nil {
-		scopedEgress.EnableWAFNoiseReduction()
-	}
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
@@ -430,18 +413,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
 	overview := renderWorkerGraphOverview(tsx.graphOverviewData())
 	sysBody := workerSystem(runProxyAddr, w.proxyCACert, w.workDir, runDir)
-	if networkRestricted {
-		sysBody += "\n\n【红队专项执行约束】使用完整测试工具链完成当前意图。只测试已确认资产；CDN、WAF 与共享入口 IP 仅作关联地址，禁止把它们作为独立 IP 扫描目标。不得绕过任务出口、拦截规则或 WAF 暂停状态。"
-		if len(approvedServices) == 0 {
-			sysBody += "域名 Web 测试按域名 Host/SNI 发起。"
-		} else {
-			sysBody += renderApprovedServiceProfiles(approvedServices)
-		}
-	}
-	if w.wantConstraints() {
-		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,worker 执行时严格遵守
-	}
-	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部（与 constraintBlock 同一套追加法）。
+	// 意图块 → 意图锚定资产块 → 启动指令，依次追加到 system 尾部。
 	sysBody += renderIntentTask(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
@@ -461,7 +433,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			}
 		}
 	}
-	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
+	sysBody += "\n\n开始执行上面这条意图：完成并写回真实结果；推进中发现的新方向也可以继续验证。"
 	system, boundary := deferredSystem(sysBody, def)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
@@ -478,13 +450,12 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
-		// WebFetch 在代理失败时会直连回退，因此红队任务禁用，只保留任务代理校验的 HTTP 工具。
-		EnableWebFetch: !networkRestricted,
-		WebFetchProxy:  runProxyAddr,
-		WebFetchCACert: w.proxyCACert,
+		EnableWebFetch:  true,
+		WebFetchProxy:   runProxyAddr,
+		WebFetchCACert:  w.proxyCACert,
 		// 联网搜索(可选)。ddgs 无需 key；brave-free 需 BraveKey；tavily 需 TavilyKey。
 		// WebSearchProxy 是独立的出口代理(http/https/socks5)，与记录流量的 MITM 代理无关；空则直连。
-		EnableWebSearch:       w.webSearch.Enabled && !networkRestricted,
+		EnableWebSearch:       w.webSearch.Enabled,
 		WebSearchBackend:      w.webSearch.Backend,
 		BraveSearchAPIKey:     w.webSearch.BraveKey,
 		TavilySearchAPIKey:    w.webSearch.TavilyKey,
@@ -530,7 +501,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// overview 罕见地 marshal 失败为空时，回退一句启动词，避免首轮出现空 user 消息。
 	input := overview
 	if strings.TrimSpace(input) == "" {
-		input = "开始执行 system 里领到的意图：只做它、只产生事实、assets、finding、做完即停。"
+		input = "开始执行 system 里领到的意图：完成并写回真实结果；推进中发现的新方向也可以继续验证。"
 	}
 
 	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。

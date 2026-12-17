@@ -68,7 +68,6 @@ export interface TaskTemplate {
   description: string;
   goal: string;
   category_id?: number | null; // 预设分类；null/缺省=无
-  intercept_rules?: AssetInterceptRuleInput[]; // 预设的任务级拦截/允许规则
   created_at: string;
   updated_at: string;
 }
@@ -470,16 +469,6 @@ export interface TaskGoal {
   ts: string;
 }
 
-// 约束管理卡片用的操作约束(allow=允许 / deny=禁止)。
-export type ConstraintKind = "allow" | "deny";
-export interface TaskConstraint {
-  id: string;
-  kind: ConstraintKind;
-  text: string;
-  origin?: string;
-  ts?: string;
-}
-
 // ---- Findings ----
 export type Severity = "critical" | "high" | "medium" | "low";
 
@@ -649,8 +638,7 @@ export type ActivityKind =
   | "round" // planner round boundary marker (engine-emitted)
   | "usage" // live cumulative token usage (per model turn); not rendered
   | "llm_switch" // automatic/manual task-level LLM switch
-  | "llm_failover" // task-level provider switch / chain exhaustion audit event
-  | "intercept_request"; // user-approval request from the intercept layer
+  | "llm_failover"; // task-level provider switch / chain exhaustion audit event
 
 // ChatAttachment 是一次上传的文件:path 相对该会话/任务工作目录(即 agent 的 CWD)。
 export interface ChatAttachment {
@@ -993,10 +981,6 @@ export interface CyberspaceCandidateEvidence {
     asn?: string;
     protocol?: string;
     port?: string;
-    http_host?: string;
-    tls_mode?: "auto" | "none" | "explicit";
-    tls_server_name?: string;
-    allow_insecure_tls?: boolean;
   }[];
   related_addresses?: string[];
   dns_evidence?: {
@@ -1022,41 +1006,10 @@ export interface CyberspaceTaskCandidate {
   changed_fields?: ("sources" | "ownership" | "service_hints")[];
   handling_status: "pending" | "auto_accepted" | "approved" | "rejected";
   handling_reason?: string;
-  execution_mode?: "full_asset" | "approved_services";
-  authorization_matched: boolean;
-  authorization_reason: string;
-  test_state: "not_scheduled" | "queued" | "running" | "paused" | "waf_paused" | "completed" | "needs_review";
+  test_state: "not_scheduled" | "queued" | "running" | "paused" | "completed" | "needs_review";
   test_reason?: string;
   finding_count: number;
   finding_summaries?: string[];
-  result_review_status?: "confirmed" | "follow_up";
-  result_review_reason?: string;
-  result_reviewed_at?: string;
-  result_review_history?: Array<{
-    status: "confirmed" | "follow_up";
-    reason: string;
-    reviewed_at: string;
-  }>;
-  waf_evidence?: {
-    target?: string;
-    status?: "detected" | "not_detected" | "blocked" | "unavailable" | "not_applicable";
-    source: string;
-    detected: boolean;
-    confirmed: boolean;
-    fingerprints?: string[];
-    detail?: string;
-    observed_at?: string;
-    observations?: Array<{
-      target?: string;
-      status: "detected" | "not_detected" | "blocked" | "unavailable" | "not_applicable";
-      source: string;
-      detected: boolean;
-      confirmed: boolean;
-      fingerprints?: string[];
-      detail?: string;
-      observed_at?: string;
-    }>;
-  };
 }
 
 export interface CyberspaceTaskCandidatePage {
@@ -1161,13 +1114,14 @@ export interface Settings {
   llm_pool_enabled?: boolean; // 默认 false
   // 绑定了指定配置的 agent/任务失败时是否也回落到轮询链。默认 false = 绑定即独占。
   llm_pool_bind_fallback?: boolean;
-  // 操作约束注入范围(默认都开):把任务的 allow/deny 约束拼进对应 agent 的系统提示。
-  constraints_inject_planner?: boolean;
-  constraints_inject_worker?: boolean;
   // 实验功能:noa 模型驱动上下文压缩(默认关)。开启后平台接入的四类 agent(planner/
   // worker/主 agent/对话)由 noa 接管上下文压缩,取代内置 compaction;每 run 读一次,对
   // 之后启动的 run 生效。
   noa_compaction?: boolean;
+  // AI 自动辅助：自动攻击面低影响探测 / 自动参谋 / 自动续跳。
+  auto_surface_enabled?: boolean; // 默认 true
+  auto_advisor_enabled?: boolean; // 默认 true
+  auto_chain_enabled?: boolean; // 默认 false
   // ---- 漏洞 IM 推送（渠道本身是独立资源，见 /api/notify/*，这里只有三项全局配置）----
   notify_enabled?: boolean; // 推送总开关，默认开；用于维护期一键止血
   notify_public_base_url?: string; // 漏洞详情回链的外部访问地址；空=消息不带回链
@@ -1477,117 +1431,6 @@ export interface Stats {
   active_task?: Partial<Task>;
 }
 
-// ---- Intercept Rules ----
-export type InterceptAction = "allow" | "deny" | "ask";
-export type InterceptMatchTarget = "tool_name" | "tool_input";
-export type InterceptMatchType = "string" | "regex";
-
-export interface InterceptRule {
-  id: number;
-  name: string;
-  enabled: boolean;
-  priority: number;
-  match_target: InterceptMatchTarget;
-  match_type: InterceptMatchType;
-  pattern: string;
-  action: InterceptAction;
-  message: string;
-  timeout_enabled: boolean;
-  timeout_seconds: number;
-  timeout_action: "deny" | "allow";
-  created_at: string;
-  updated_at: string;
-}
-
-// ---- Asset Intercept Rules（资产拦截：全局黑名单） ----
-export type AssetInterceptKind =
-  | "exact_domain"
-  | "exact_ip"
-  | "exact_url"
-  | "fuzzy_domain"
-  | "fuzzy_ip"
-  | "fuzzy_url"
-  | "cidr";
-
-// action 仅用于任务级规则：block=拦截(禁止测试) allow=允许(白名单)。
-export type AssetInterceptAction = "block" | "allow";
-
-// 任务级资产拦截/允许规则的录入项（创建任务、任务详情编辑使用）。
-export interface AssetInterceptRuleInput {
-  action: AssetInterceptAction;
-  kind: AssetInterceptKind;
-  pattern: string;
-  note: string;
-  enabled: boolean;
-}
-
-export interface AssetInterceptRule {
-  id: number;
-  enabled: boolean;
-  action?: AssetInterceptAction; // 全局规则不带此字段（恒为拦截）；任务级规则区分 block/allow
-  kind: AssetInterceptKind;
-  pattern: string;
-  note: string;
-  builtin: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface InterceptPending {
-  decision_source?: "rule" | "model" | "unknown" | "";
-  id: number;
-  rule_id?: number;
-  conversation_id?: number;
-  task_id?: string;
-  agent_name: string;
-  tool_name: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  tool_input: Record<string, any>;
-  status: "pending" | "allowed" | "denied" | "timeout";
-  reason: string; // 规则 message 或模型判定理由(模型判定带 [模型] 前缀)
-  decided_at?: string;
-  created_at: string;
-}
-
-// JudgeConfig: 模型兜底审批(仅当没有任何拦截规则命中时由模型判断)的全局配置。
-export interface JudgeConfig {
-  enabled: boolean;
-  profile_id: number; // 0 = 跟随激活/默认配置
-  prompt: string; // 判定提示词;GET 未设置时后端回填内置模板全文
-  timeout_seconds: number; // 模型调用超时
-  fail_action: "allow" | "ask" | "deny"; // 模型出错/超时/不可解析时的回退
-  ask_timeout_seconds: number; // 模型判 ask 转人工后的审批等待超时
-  ask_timeout_action: "allow" | "deny"; // 审批超时后的默认动作
-}
-
-// JudgeUsage: 模型兜底审批(judge 通道)的累计 token 用量 + 近 N 天每日序列。
-export interface JudgeDayUsage {
-  date: string; // YYYY-MM-DD (UTC)
-  calls: number;
-  input_tokens: number;
-  output_tokens: number;
-}
-export interface JudgeUsage {
-  calls: number;
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  daily: JudgeDayUsage[];
-}
-
-export interface InterceptApprovalFilter {
-  status?: InterceptPending["status"];
-  decision_source?: "rule" | "model" | "unknown";
-}
-
-// InterceptApprovalRow enriches InterceptPending with conversation/task and rule context.
-export interface InterceptApprovalRow extends InterceptPending {
-  conv_title: string; // "" if no linked conversation
-  conv_agent_key: string; // "" if no linked conversation
-  rule_name: string; // "" if rule was deleted
-}
-
 // ── 资产同步 (ScopeSentry 数据源) ──────────────────────────────────────────────
 export interface SSProject {
   id: string; // MongoDB ObjectID — used as filter.project
@@ -1668,74 +1511,6 @@ export interface LLMRecordDetail extends LLMRecordItem {
 export interface LLMTask {
   task_id: string;
   count: number;
-}
-
-// The exact JSON sent to the review model, retained for all model verdicts.
-export interface InterceptReviewInput {
-  version: number;
-  background?: {
-    // worker_summary is retained only for immutable v2/v3 snapshots.
-    source: "user_message" | "worker_summary";
-    text: string;
-    truncated?: boolean;
-  };
-  // Version 1 snapshots are immutable and remain readable in historical audits.
-  task?: {
-    task_id: number;
-    description: string;
-    goal: string;
-    constraints: { id: number; kind: string; text: string; origin: string; created_at: number }[];
-    truncated?: boolean;
-  };
-  working_directory?: string;
-  worker_intent?: string;
-  turn_input?: string;
-  background_truncated?: boolean;
-  // Legacy v1/v2 snapshots only; v3 never sends execution history.
-  history?: {
-    tool_use_id: string;
-    tool: string;
-    arguments_preview: string;
-    result: string;
-    status: "succeeded" | "failed";
-    truncated?: boolean;
-  }[];
-  history_truncated?: boolean;
-  correlation?: "exact" | "ambiguous" | "unavailable";
-  tool_name: string;
-  arguments: Record<string, unknown>;
-}
-
-// Immutable review snapshot plus separately recorded execution outcome.
-export interface InterceptAudit {
-  model_input?: InterceptReviewInput;
-  model_input_digest?: string;
-  run_id?: string;
-  tool_use_id?: string;
-  correlation: "exact" | "ambiguous" | "unavailable";
-  input_digest: string;
-  user_message: string;
-  user_truncated?: boolean;
-  context:
-    | { kind: string; tool?: string; tool_use_id?: string; text: string; is_error?: boolean; truncated?: boolean }[]
-    | null;
-  context_truncated?: boolean;
-  captured_at: string;
-  model_fallback?: boolean;
-  initial_action: "allow" | "ask" | "deny";
-  initial_reason: string;
-  effective_action?: "allow" | "deny";
-  decision_reason?: string;
-  rule_name?: string;
-  config_digest?: string;
-  profile_id?: number;
-  execution_status: "not_started" | "not_executed" | "awaiting_result" | "succeeded" | "failed" | "unknown";
-  output?: string;
-  output_truncated?: boolean;
-  execution_ended_at?: string;
-}
-export interface InterceptDetail extends InterceptApprovalRow {
-  audit: InterceptAudit | null;
 }
 
 export type TrafficEvidenceRole = "baseline" | "proof" | "verification" | "supporting";
@@ -1828,13 +1603,4 @@ export interface UpdateProgress {
   message: string;
   version?: string;
   error?: string;
-}
-
-// Original execution selected from an approval, never submitted to the reviewer.
-export interface InterceptExecution {
-  conversation_id: number | null;
-  task_id: string | null;
-  session: string;
-  seq: number;
-  items: Activity[];
 }

@@ -184,51 +184,6 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 	}
 }
 
-var taskScopedHostToolAllowlist = map[string]struct{}{
-	"search_cyberspace_attack_surface":            {},
-	"list_cyberspace_attack_surface_candidates":   {},
-	"review_cyberspace_attack_surface_candidates": {},
-}
-
-func taskScopedHostTools(pg *db.DB, tools []actool.CoreTool, deferred map[string][]string) ([]actool.CoreTool, map[string][]string) {
-	customHTTP := map[string]bool{}
-	if pg != nil {
-		rows, err := pg.ListCustomTools()
-		if err != nil {
-			log.Printf("[tools] 任务出口受限，读取自定义工具清单失败，拒绝装配自定义工具: %v", err)
-		} else {
-			for _, row := range rows {
-				if row != nil && row.Enabled && row.Kind == "http" {
-					customHTTP[row.Key] = true
-				}
-			}
-		}
-	}
-
-	allowed := make(map[string]bool, len(taskScopedHostToolAllowlist)+len(customHTTP))
-	filtered := make([]actool.CoreTool, 0, len(tools))
-	for _, tool := range tools {
-		if tool == nil {
-			continue
-		}
-		name := tool.Name()
-		_, taskTool := taskScopedHostToolAllowlist[name]
-		if !taskTool && !customHTTP[name] {
-			continue
-		}
-		allowed[name] = true
-		filtered = append(filtered, tool)
-	}
-
-	filteredDeferred := make(map[string][]string)
-	for name, agents := range deferred {
-		if allowed[name] {
-			filteredDeferred[name] = agents
-		}
-	}
-	return filtered, filteredDeferred
-}
-
 func idSet(ids []int64) map[int64]bool {
 	m := make(map[int64]bool, len(ids))
 	for _, id := range ids {
