@@ -294,7 +294,7 @@ ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.21 ./build.sh --target linux/amd6
 ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.21 ARTEX_COMPRESS=0 ARTEX_PACKAGE=1 ./build.sh --release
 ```
 
-`build.sh --release` 产出 `dist/artex-<版本>-<系统>-<架构>.zip` 与 `dist/SHA256SUMS`。本次 `v0.3.21` 的五个 zip 在 Kali Linux 上使用 Go 1.26.11 交叉编译生成并逐一确认 ELF/Mach-O/PE 格式与校验值。
+`build.sh --release` 产出 `dist/artex-<版本>-<系统>-<架构>.zip` 与 `dist/SHA256SUMS`。本次 `v0.3.21` 的五个 zip 在 Kali Linux 上使用 Go 1.26.12 交叉编译生成并逐一确认 ELF/Mach-O/PE 格式与校验值。
 
 如需本地运行测试：
 
