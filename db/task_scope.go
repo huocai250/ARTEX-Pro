@@ -38,6 +38,8 @@ type TaskScope struct {
 	Value       string `json:"value,omitempty"`
 	Source      string `json:"source"`
 	Reason      string `json:"reason,omitempty"`
+	CreatedByStep string `json:"created_by_step,omitempty"`
+	TrafficID     string `json:"traffic_id,omitempty"`
 	// DiscoverySources exposes merged observations for display only.
 	DiscoverySources []string `json:"discovery_sources,omitempty"`
 }
@@ -91,8 +93,8 @@ func (s *AssetStore) upsertTaskScopeResult(ts TaskScope) (bool, error) {
 		src = "auto"
 	}
 	query := `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''))
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, created_by_step, traffic_id)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),$9,$10)
 ON CONFLICT DO NOTHING`
 	var exec func(string, ...any) (sql.Result, error)
 	if s.tx != nil {
@@ -100,7 +102,7 @@ ON CONFLICT DO NOTHING`
 	} else {
 		exec = s.db.Exec
 	}
-	result, err := exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+	result, err := exec(query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason, ts.CreatedByStep, ts.TrafficID)
 	if err != nil {
 		return false, err
 	}
@@ -241,6 +243,9 @@ func (s *AssetStore) AddAgentScope(taskID int64, kind, value, reason, source str
 	if err := s.upsertTaskScope(ts); err != nil {
 		return ts, err
 	}
+	if _, err := s.ConfirmPendingCandidatesForScope(taskID, ts); err != nil {
+		return ts, err
+	}
 	return ts, nil
 }
 
@@ -339,6 +344,7 @@ target AS (
          OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
        ))
   )
+  WHERE NOT (a.source='auto_extract' AND NOT a.verified)
 ),
 tested AS (
   SELECT DISTINCT ea.asset_id

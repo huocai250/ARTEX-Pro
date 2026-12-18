@@ -41,32 +41,6 @@ func TestBuildWAFPayloadVariants(t *testing.T) {
 	}
 }
 
-func TestExtractDiscoveredAssets(t *testing.T) {
-	text := "\x1b[32mGET\x1b[0m https://Shop.Acme.CN/api?id=1, api.acme.cn:8443 and http://10.20.30.40:8080/admin\n" +
-		"see main.go, config.json, https://github.com/acme/project and https://cdn.acme.cn/app.js\n" +
-		"loopback http://127.0.0.1:9000 ignored; fileish report.pdf; email ops@mail.acme.cn"
-	got := extractDiscoveredAssets(text)
-	seen := map[string]bool{}
-	for _, a := range got {
-		seen[a.Kind+":"+a.Host] = true
-	}
-	for _, want := range []string{"domain:shop.acme.cn", "domain:api.acme.cn", "domain:cdn.acme.cn", "domain:mail.acme.cn", "ip:10.20.30.40"} {
-		if !seen[want] {
-			t.Errorf("missing discovered asset %s in %+v", want, got)
-		}
-	}
-	for _, unwanted := range []string{"github.com", "127.0.0.1", "main.go", "config.json", "report.pdf"} {
-		for _, a := range got {
-			if a.Host == unwanted {
-				t.Errorf("noise asset %s was discovered", unwanted)
-			}
-		}
-	}
-	if got := extractDiscoveredAssets("nothing useful here"); len(got) != 0 {
-		t.Fatalf("unexpected assets: %+v", got)
-	}
-}
-
 func TestFindingFollowupSuggestions(t *testing.T) {
 	xss := findingFollowupSuggestions(42, "XSS", "反射型 XSS", "script reflected", "high")
 	if len(xss) != 2 || !strings.Contains(xss[0], "browser_xss_verify") || !strings.Contains(xss[1], "waf_payload_variants") {

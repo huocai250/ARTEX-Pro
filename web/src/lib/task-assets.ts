@@ -13,6 +13,7 @@ const TASK_ASSET_SOURCE_LABELS: Record<string, string> = {
   agent: "Agent 发现",
   anchor: "黑板锚点",
   api: "资产 API",
+  auto_extract: "自动抽取",
   company: "企业关联",
   cyberspace: "网络空间搜索引擎（实验功能）",
   legacy: "历史关联",

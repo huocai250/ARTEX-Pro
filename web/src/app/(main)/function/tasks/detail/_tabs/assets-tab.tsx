@@ -46,6 +46,7 @@ import { taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, CyberspaceTaskEvidence, NewAssetType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { AssetCandidatesSheet } from "./asset-candidates-sheet";
 import { CyberspaceCandidates } from "./cyberspace-candidates";
 import { CyberspaceEvidenceReview, maxSelectedEvidence } from "./cyberspace-evidence-review";
 import { CyberspaceObservationPreview } from "./cyberspace-observation-preview";
@@ -140,6 +141,7 @@ function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
 function SourceCell({ asset }: { asset: Asset }) {
   const source = firstText([asset.task_source], "legacy");
   const summary = firstText([asset.task_source_summary], "由历史任务资产关联迁移，暂无更详细来源说明");
+  const autoUnverified = asset.source === "auto_extract" && !asset.verified;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -150,10 +152,15 @@ function SourceCell({ asset }: { asset: Asset }) {
       <TooltipContent side="left" align="start" className="max-w-sm">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="font-medium">{taskAssetSourceLabel(source)}</span>
+          {autoUnverified ? <span>自动入库，尚未经人工确认</span> : null}
           <span className="[overflow-wrap:anywhere]">{summary}</span>
           {asset.task_source_node_id ? (
             <span className="font-mono opacity-80">来源节点 #{asset.task_source_node_id}</span>
           ) : null}
+          {asset.created_by_step ? (
+            <span className="font-mono opacity-80">创建步骤 {asset.created_by_step}</span>
+          ) : null}
+          {asset.traffic_id ? <span className="font-mono opacity-80">流量 {asset.traffic_id}</span> : null}
         </div>
       </TooltipContent>
     </Tooltip>
@@ -363,6 +370,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
   );
   const [evidenceOpen, setEvidenceOpen] = React.useState(false);
   const [candidatesOpen, setCandidatesOpen] = React.useState(false);
+  const [assetCandidatesOpen, setAssetCandidatesOpen] = React.useState(false);
   const [selectedEvidence, setSelectedEvidence] = React.useState<string[]>([]);
   const [removeTarget, setRemoveTarget] = React.useState<Asset | null>(null);
   const [removing, setRemoving] = React.useState(false);
@@ -514,6 +522,9 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           <p className="text-muted-foreground text-xs">当前任务共关联 {totalAll} 项资产</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setAssetCandidatesOpen(true)}>
+            自动抽取候选
+          </Button>
           <Button size="sm" variant="outline" onClick={() => setCandidatesOpen(true)}>
             搜索候选
           </Button>
@@ -733,8 +744,9 @@ export function AssetsTab({ taskId }: { taskId: string }) {
           taskId={taskId}
         />
       )}
-      {candidatesOpen && (
-        <CyberspaceCandidates key={taskId} taskId={taskId} onClose={() => setCandidatesOpen(false)} />
+      {candidatesOpen && <CyberspaceCandidates key={taskId} taskId={taskId} onClose={() => setCandidatesOpen(false)} />}
+      {assetCandidatesOpen && (
+        <AssetCandidatesSheet taskId={taskId} onClose={() => setAssetCandidatesOpen(false)} onChanged={refresh} />
       )}
       {evidenceOpen && (
         <CyberspaceEvidenceReview

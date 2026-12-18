@@ -38,6 +38,7 @@ target AS (
        ))
   )
   JOIN context_tasks ctx ON ctx.task_id=ts.task_id
+  WHERE NOT (a.source='auto_extract' AND NOT a.verified)
 	UNION
 	SELECT a.id, a.type,
 	       COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -45,6 +46,7 @@ target AS (
 	JOIN exploration_anchors ea ON ea.asset_id=a.id
 	JOIN exploration_nodes en ON en.id=ea.node_id
 	JOIN context_tasks ctx ON ctx.exploration_id=en.exploration_id
+	WHERE NOT (a.source='auto_extract' AND NOT a.verified)
 ),
 tested AS (
   SELECT DISTINCT ea.asset_id

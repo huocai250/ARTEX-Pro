@@ -267,6 +267,38 @@ export interface Asset {
   task_source?: string;
   task_source_summary?: string;
   task_source_node_id?: number;
+  source?: string;
+  verified?: boolean;
+  created_by_step?: string;
+  traffic_id?: string;
+}
+
+export type AssetCandidateKind = "domain" | "ip";
+export type AssetCandidateRelation = "in_scope" | "cross_root" | "external";
+export type AssetCandidateStatus = "pending" | "confirmed" | "rejected" | "reference";
+
+export interface AssetCandidate {
+  id: number;
+  task_id: number;
+  kind: AssetCandidateKind;
+  host: string;
+  root_domain?: string;
+  relation: AssetCandidateRelation;
+  status: AssetCandidateStatus;
+  evidence: string[];
+  source: string;
+  created_by_step?: string;
+  traffic_id?: string;
+  first_seen: string;
+  reviewed_at?: string;
+  updated_at: string;
+}
+
+export interface AssetRollbackResult {
+  detached: number;
+  deleted: number;
+  scopes_deleted: number;
+  candidates_deleted: number;
 }
 
 export interface IntentAsset {

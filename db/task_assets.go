@@ -124,6 +124,17 @@ SET source=EXCLUDED.source,
 	if rows == 0 {
 		return fmt.Errorf("%w: task or asset association does not exist", ErrTaskAssetInvalid)
 	}
+	if source != "auto_extract" {
+		promote := `UPDATE assets SET source='manual', verified=true, created_by_step='', traffic_id='' WHERE id=$1`
+		if s.tx != nil {
+			_, err = s.tx.Exec(promote, assetID)
+		} else {
+			_, err = s.db.Exec(promote, assetID)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -243,6 +254,9 @@ func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) 
 		} else {
 			mutation.ScopesExisting++
 		}
+		if _, err := scoped.ConfirmPendingCandidatesForScope(taskID, taskScope); err != nil {
+			return mutation, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return mutation, err
@@ -294,7 +308,8 @@ FROM assets WHERE id=ANY($2::bigint[])`, taskID, assetIDs).Scan(&found, &existin
 	// two statements silently degrades every manual attach back to 'system'.
 	if _, err := tx.Exec(`
 UPDATE assets
-SET task_ids=CASE WHEN $1=ANY(task_ids) THEN task_ids ELSE array_append(task_ids,$1) END
+SET task_ids=CASE WHEN $1=ANY(task_ids) THEN task_ids ELSE array_append(task_ids,$1) END,
+    source='manual', verified=true, created_by_step='', traffic_id=''
 WHERE id=ANY($2::bigint[])`, taskID, assetIDs); err != nil {
 		return mutation, err
 	}

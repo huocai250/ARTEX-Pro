@@ -1552,3 +1552,60 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_batch
     ON notification_deliveries(batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel
     ON notification_deliveries(channel_id, id DESC);
+
+-- 自动资产抽取溯源。人工/工具显式写入的资产仍是 verified，只有从工具输出
+-- 自动提取的域名/IP 默认未验证；其来源与步骤用于后续批量回滚。
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual';
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS created_by_step TEXT NOT NULL DEFAULT '';
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS traffic_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT NULL DEFAULT true;
+UPDATE assets SET source='manual' WHERE source IS NULL OR source='';
+ALTER TABLE assets DROP CONSTRAINT IF EXISTS assets_source_check;
+ALTER TABLE assets ADD CONSTRAINT assets_source_check
+    CHECK (source IN ('manual','traffic','auto_extract'));
+CREATE INDEX IF NOT EXISTS idx_assets_source_step ON assets(source, created_by_step);
+CREATE INDEX IF NOT EXISTS idx_assets_source_traffic ON assets(source, traffic_id);
+ALTER TABLE task_asset_links ADD COLUMN IF NOT EXISTS created_by_step TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_asset_links ADD COLUMN IF NOT EXISTS traffic_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_task_asset_links_step ON task_asset_links(task_id, source, created_by_step);
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS created_by_step TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS traffic_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_task_scope_auto_extract ON task_scope(task_id, created_by_step)
+    WHERE source='auto' AND reason LIKE 'auto_extract:%';
+
+-- 旧版自动发现直接把工具输出中的主机写成 agent 资产，先归入可回滚的自动抽取来源；
+-- 仅当全部关联都来自旧版自动发现时才把资产降为未验证，避免隐藏已有人工登记。
+UPDATE task_asset_links
+SET source='auto_extract'
+WHERE source='agent' AND source_summary LIKE '工具 % 响应自动发现';
+UPDATE assets a
+SET source='auto_extract', verified=false
+WHERE a.source='manual'
+  AND EXISTS (
+      SELECT 1 FROM task_asset_links l
+      WHERE l.asset_id=a.id AND l.source='auto_extract'
+        AND l.created_by_step='' AND l.traffic_id=''
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM task_asset_links l
+      WHERE l.asset_id=a.id AND l.source<>'auto_extract'
+  );
+
+CREATE TABLE IF NOT EXISTS asset_candidates (
+    id              BIGSERIAL PRIMARY KEY,
+    task_id         BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    kind            TEXT NOT NULL CHECK (kind IN ('domain','ip')),
+    host            TEXT NOT NULL,
+    root_domain     TEXT NOT NULL DEFAULT '',
+    relation        TEXT NOT NULL CHECK (relation IN ('in_scope','cross_root','external')),
+    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','confirmed','rejected','reference')),
+    evidence        JSONB NOT NULL DEFAULT '[]'::jsonb,
+    source          TEXT NOT NULL DEFAULT 'auto_extract',
+    created_by_step TEXT NOT NULL DEFAULT '',
+    traffic_id      TEXT NOT NULL DEFAULT '',
+    first_seen      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    reviewed_at     TIMESTAMPTZ,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, kind, host)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_candidates_task_status ON asset_candidates(task_id, status, updated_at DESC);

@@ -16,6 +16,12 @@ func writeTaskAssetError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, db.ErrTaskAssetTaskNotFound), errors.Is(err, db.ErrTaskAssetAssetNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, db.ErrAssetCandidateNotFound):
+		writeErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, db.ErrAutoScopeNotAllowed):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, db.ErrAssetCandidateState):
+		writeErr(w, http.StatusConflict, err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, err.Error())
 	}

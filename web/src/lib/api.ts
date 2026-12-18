@@ -14,6 +14,8 @@ import type {
   AgentTrigger,
   ArchiveBatchItem,
   Asset,
+  AssetCandidate,
+  AssetRollbackResult,
   Audit,
   BatchCategoryItem,
   BatchControlItem,
@@ -28,10 +30,10 @@ import type {
   CoverageGraphData,
   CyberspaceAssetObservation,
   CyberspaceAssetPreview,
+  CyberspaceDiscoveryRun,
   CyberspaceProductFingerprintMode,
   CyberspaceSearchConfig,
   CyberspaceSearchProvider,
-	CyberspaceDiscoveryRun,
   CyberspaceTaskCandidatePage,
   CyberspaceTaskEvidence,
   CyberspaceTaskReview,
@@ -338,9 +340,8 @@ export const api = {
       category_id: categoryId ?? null,
     }),
   taskTemplates: () => get<{ templates: TaskTemplate[] }>("/task-templates").then((r) => arr(r.templates)),
-  createTaskTemplate: (
-    input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id">,
-  ) => post<TaskTemplate>("/task-templates", input),
+  createTaskTemplate: (input: Pick<TaskTemplate, "name" | "description" | "goal" | "category_id">) =>
+    post<TaskTemplate>("/task-templates", input),
   updateTaskTemplate: (
     id: number,
     input: Partial<Pick<TaskTemplate, "name" | "description" | "goal" | "category_id">>,
@@ -529,6 +530,20 @@ export const api = {
   registerTaskAssetScopes: (taskId: string, scope: CompanyScopeRule[]) =>
     post<TaskAssetScopeMutation>(`/tasks/${taskId}/assets`, { scope }),
   detachTaskAsset: (taskId: string, assetId: number) => del<{ detached: number }>(`/tasks/${taskId}/assets/${assetId}`),
+  assetCandidates: (taskId: string, status = "") =>
+    get<{ candidates: AssetCandidate[]; total: number }>(
+      `/tasks/${encodeURIComponent(taskId)}/asset-candidates${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ).then((response) => ({ candidates: arr(response.candidates), total: response.total ?? 0 })),
+  confirmAssetCandidate: (taskId: string, candidateId: number) =>
+    post<AssetCandidate>(`/tasks/${encodeURIComponent(taskId)}/asset-candidates/${candidateId}/confirm`, {}),
+  rejectAssetCandidate: (taskId: string, candidateId: number) =>
+    post<AssetCandidate>(`/tasks/${encodeURIComponent(taskId)}/asset-candidates/${candidateId}/reject`, {}),
+  rollbackTaskAssets: (taskId: string, input: { source?: string; created_by_step?: string; traffic_id?: string }) =>
+    post<AssetRollbackResult>(`/tasks/${encodeURIComponent(taskId)}/assets/rollback`, {
+      source: input.source ?? "auto_extract",
+      created_by_step: input.created_by_step ?? "",
+      traffic_id: input.traffic_id ?? "",
+    }),
   taskCyberspacePreview: (taskId: string, assetId: number) =>
     get<CyberspaceAssetPreview>(`/tasks/${encodeURIComponent(taskId)}/assets/${assetId}/cyberspace-preview`),
   observeTaskAsset: (
