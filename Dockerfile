@@ -22,6 +22,7 @@ FROM ghcr.io/zaproxy/zaproxy:${ZAP_VERSION} AS web-tools
 USER root
 ARG TARGETARCH
 ARG FFUF_VERSION=2.3.0
+ARG NUCLEI_VERSION=3.11.1
 ARG SQLMAP_COMMIT=eca9ff2e134f66a69fa64b1715b9cfcf9a1164bc
 RUN set -eux; \
     case "${TARGETARCH}" in \
@@ -37,6 +38,20 @@ RUN set -eux; \
     install -D -m 0755 /tmp/ffuf/ffuf /out/usr/local/bin/ffuf; \
     mkdir -p /out/usr/share/doc/ffuf; \
     curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://raw.githubusercontent.com/ffuf/ffuf/v${FFUF_VERSION}/LICENSE" -o /out/usr/share/doc/ffuf/copyright
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) nuclei_sha256=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6 ;; \
+      arm64) nuclei_sha256=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    nuclei_archive="nuclei_${NUCLEI_VERSION}_linux_${TARGETARCH}.zip"; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/${nuclei_archive}" -o "/tmp/${nuclei_archive}"; \
+    echo "${nuclei_sha256}  /tmp/${nuclei_archive}" | sha256sum -c -; \
+    mkdir -p /tmp/nuclei; \
+    unzip -q "/tmp/${nuclei_archive}" nuclei -d /tmp/nuclei; \
+    install -D -m 0755 /tmp/nuclei/nuclei /out/usr/local/bin/nuclei; \
+    mkdir -p /out/usr/share/doc/nuclei; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://raw.githubusercontent.com/projectdiscovery/nuclei/v${NUCLEI_VERSION}/LICENSE.md" -o /out/usr/share/doc/nuclei/LICENSE.md
 RUN set -eux; \
     mkdir -p /out/opt/sqlmap; \
     curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/sqlmapproject/sqlmap/archive/${SQLMAP_COMMIT}.tar.gz" -o /tmp/sqlmap.tar.gz; \

@@ -1,27 +1,48 @@
 @echo off
-rem 控制台切 UTF-8，否则本文件里的中文在 GBK 终端下是乱码。
-chcp 65001 >nul 2>&1
-rem ARTEX 守护启动脚本（Windows）
+rem ARTEX guard launcher (Windows).
 rem
-rem 用法：
-rem   start.bat                  前台运行（Ctrl-C 停止）
-rem   start.bat -addr :9000      额外参数原样透传给 artex
+rem Usage:
+rem   start.bat                   run in foreground (Ctrl-C stops)
+rem   start.bat -addr :9000      extra arguments are passed to artex
 rem
-rem 它只做一件事：把 artex.exe 跑起来，进程退出后按退出码决定要不要再拉起。
+rem It only runs artex.exe and restarts it based on the exit code:
+rem   0       normal stop             -> exit
+rem   75      restart requested       -> rerun immediately
+rem   other   crash                   -> rerun with backoff (1..60 seconds)
 rem
-rem   0      用户正常停止     -> 退出循环
-rem   75     程序请求重启     -> 立刻重跑（页面点了"一键更新"或"回滚"）
-rem   其他   崩溃             -> 退避后重跑（1->2->4…最多 60 秒）
-rem
-rem 下载、SHA256 校验、换装都不在这里，全部由 artex 自己在启动时完成
-rem （selfupdate 包）。脚本保持傻瓜化，详见 start.sh 顶部的说明。
-
+rem Download, SHA-256 verification and replacement are handled by artex.exe.
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+set "ARTEX_HOME_DIR=%~dp0.."
+if exist "%ARTEX_HOME_DIR%\artex.env.cmd" call "%ARTEX_HOME_DIR%\artex.env.cmd"
+if exist "%ARTEX_HOME_DIR%\config.json" set "ARTEX_CONFIG=%ARTEX_HOME_DIR%\config.json"
+if not defined ARTEX_DB_PORT set "ARTEX_DB_PORT=15432"
+if not defined ARTEX_BIND set "ARTEX_BIND=127.0.0.1"
+if not defined ARTEX_HTTP_PORT set "ARTEX_HTTP_PORT=8787"
+if not defined ARTEX_PROXY_PORT set "ARTEX_PROXY_PORT=8788"
+for %%D in (postgres\bin zap sqlmap ffuf nuclei python python\bin) do (
+	if exist "%~dp0tools\%%D" set "PATH=%~dp0tools\%%D;%PATH%"
+)
+if exist "%~dp0tools\jre\bin" (
+	set "JAVA_HOME=%~dp0tools\jre"
+	set "PATH=%~dp0tools\jre\bin;%PATH%"
+)
+if not defined ARTEX_PG_DSN if exist "%~dp0tools\postgres\bin\pg_ctl.exe" if exist "%ARTEX_HOME_DIR%\data\pgdata\PG_VERSION" if exist "%ARTEX_HOME_DIR%\config.json" (
+	"%~dp0tools\postgres\bin\pg_ctl.exe" -D "%ARTEX_HOME_DIR%\data\pgdata" status >nul 2>&1
+	if errorlevel 1 (
+		"%~dp0tools\postgres\bin\pg_ctl.exe" -D "%ARTEX_HOME_DIR%\data\pgdata" -l "%ARTEX_HOME_DIR%\postgres.log" -o "-h 127.0.0.1 -p %ARTEX_DB_PORT%" -w -t 60 start >nul
+		if errorlevel 1 echo [artex] WARNING: bundled PostgreSQL failed to start; see postgres.log 1>&2
+	)
+)
+set "ARTEX_ARGS=%*"
+echo !ARTEX_ARGS! | findstr /i /c:"-addr" >nul || set "ARTEX_ARGS=!ARTEX_ARGS! -addr %ARTEX_BIND%:%ARTEX_HTTP_PORT%"
+echo !ARTEX_ARGS! | findstr /i /c:"-proxy" >nul || set "ARTEX_ARGS=!ARTEX_ARGS! -proxy 127.0.0.1:%ARTEX_PROXY_PORT%"
+echo !ARTEX_ARGS! | findstr /i /c:"-data" >nul || set "ARTEX_ARGS=!ARTEX_ARGS! -data "%ARTEX_HOME_DIR%\data""
+
 set "BIN=artex.exe"
 if not exist "%BIN%" (
-	echo [artex] 找不到可执行文件 %BIN% 1>&2
+	echo [artex] executable not found: %BIN% 1>&2
 	exit /b 1
 )
 
@@ -30,23 +51,23 @@ set "MAX_DELAY=60"
 set /a delay=1
 
 :loop
-"%BIN%" %*
+"%BIN%" !ARTEX_ARGS!
 set "code=!ERRORLEVEL!"
 
 if "!code!"=="0" (
-	echo [artex] 正常退出
+	echo [artex] exited normally
 	exit /b 0
 )
 
 if "!code!"=="%RESTART_CODE%" (
-	rem 更新/回滚已就绪：重跑后 artex 会在启动时完成换装。
-	echo [artex] 请求重启（应用新版本）…
+	rem Update or rollback requested. The new version is applied on next start.
+	echo [artex] restart requested
 	set /a delay=1
 	goto loop
 )
 
-echo [artex] 异常退出 ^(code=!code!^)，!delay!s 后重启 1>&2
-rem timeout 在被重定向的控制台里会失败，用 ping 兜底（延时 N 秒需要 N+1 次）。
+echo [artex] exited with code !code!; retrying in !delay!s 1>&2
+rem timeout may fail without a console; use ping as a fallback timer.
 set /a pings=!delay!+1
 ping -n !pings! 127.0.0.1 >nul 2>&1
 set /a delay=!delay!*2

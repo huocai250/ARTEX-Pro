@@ -51,6 +51,7 @@ func main() {
 }
 
 func run() int {
+	configureBundledTools()
 	var (
 		addr    = flag.String("addr", ":8787", "HTTP listen address")
 		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), "data directory for SQLite stores (default: data/ next to the executable)")

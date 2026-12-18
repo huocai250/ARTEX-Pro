@@ -5,6 +5,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +40,7 @@ func TestWriteZAPConfigIsPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("config permissions = %o, want 600", info.Mode().Perm())
 	}
 	contents, err := os.ReadFile(path)
@@ -68,6 +70,70 @@ func TestStartZAPRuntimeDisabledByDefault(t *testing.T) {
 	}
 	if runtime != nil {
 		t.Fatal("ZAP runtime started while disabled")
+	}
+}
+
+func TestResolveZAPExecutableHonorsOverrideDirectory(t *testing.T) {
+	dir := t.TempDir()
+	launcher := filepath.Join(dir, zapLauncherName())
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTEX_ZAP_PATH", dir)
+
+	got, err := resolveZAPExecutable()
+	if err != nil {
+		t.Fatalf("resolve bundled ZAP: %v", err)
+	}
+	if got != launcher {
+		t.Fatalf("resolved ZAP path = %q, want %q", got, launcher)
+	}
+}
+
+func TestNewZAPCommandRunsBatchLauncherFromItsDirectory(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows 批处理 launcher 的工作目录仅在 Windows 上生效")
+	}
+	launcher := filepath.Join(t.TempDir(), "tools", "zap", "zap.bat")
+	cmd := newZAPCommand(launcher, []string{"-daemon"})
+	if got, want := cmd.Dir, filepath.Dir(launcher); got != want {
+		t.Fatalf("ZAP launcher working directory = %q, want %q", got, want)
+	}
+}
+
+func TestSeedZAPPluginsCopiesAddonsIntoIsolatedHome(t *testing.T) {
+	root := t.TempDir()
+	zapDir := filepath.Join(root, "tools", "zap")
+	pluginDir := filepath.Join(zapDir, "plugin")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "mcp-alpha-0.4.0.zap"), []byte("addon"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "README.txt"), []byte("ignored"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, "home")
+	if err := seedZAPPlugins(filepath.Join(zapDir, "zap.bat"), home); err != nil {
+		t.Fatalf("seed plugins: %v", err)
+	}
+	copied, err := os.ReadFile(filepath.Join(home, "plugin", "mcp-alpha-0.4.0.zap"))
+	if err != nil {
+		t.Fatalf("read copied addon: %v", err)
+	}
+	if string(copied) != "addon" {
+		t.Fatalf("copied addon = %q, want %q", copied, "addon")
+	}
+	if _, err := os.Stat(filepath.Join(home, "plugin", "README.txt")); !os.IsNotExist(err) {
+		t.Fatal("non-addon file should not be copied into ZAP home")
+	}
+}
+
+func TestResolveZAPExecutableRejectsMissingOverride(t *testing.T) {
+	t.Setenv("ARTEX_ZAP_PATH", filepath.Join(t.TempDir(), "missing-zap"))
+	if _, err := resolveZAPExecutable(); err == nil {
+		t.Fatal("missing ARTEX_ZAP_PATH should return an explicit error")
 	}
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -86,6 +88,10 @@ func startZAPRuntime() (*zapRuntime, error) {
 	if !strings.EqualFold(strings.TrimSpace(os.Getenv("ARTEX_ZAP_ENABLED")), "true") {
 		return nil, nil
 	}
+	executable, err := resolveZAPExecutable()
+	if err != nil {
+		return nil, err
+	}
 	if err := ensureZAPMCPPortAvailable(); err != nil {
 		return nil, err
 	}
@@ -104,8 +110,13 @@ func startZAPRuntime() (*zapRuntime, error) {
 		_ = os.Remove(configPath)
 		return nil, fmt.Errorf("创建 ZAP 临时目录失败: %w", err)
 	}
+	if err := seedZAPPlugins(executable, home); err != nil {
+		_ = os.Remove(configPath)
+		_ = os.RemoveAll(home)
+		return nil, fmt.Errorf("准备 ZAP 插件失败: %w", err)
+	}
 
-	cmd := exec.Command("/opt/zap/zap.sh", "-daemon", "-silent", "-dir", home, "-loglevel", "WARN", "-configfile", configPath)
+	cmd := newZAPCommand(executable, []string{"-daemon", "-silent", "-dir", home, "-loglevel", "WARN", "-configfile", configPath})
 	prepareZAPCommand(cmd)
 	stdout := &redactingWriter{dst: os.Stdout, secret: key}
 	stderr := &redactingWriter{dst: os.Stderr, secret: key}
@@ -139,6 +150,126 @@ func startZAPRuntime() (*zapRuntime, error) {
 		close(runtime.ready)
 	}()
 	return runtime, nil
+}
+
+func zapLauncherName() string {
+	if runtime.GOOS == "windows" {
+		return "zap.bat"
+	}
+	return "zap.sh"
+}
+
+// resolveZAPExecutable keeps Docker's /opt/zap layout as the first-party
+// default while allowing the native all-in-one installer to provide a
+// self-contained ZAP directory on Windows, macOS and Linux.
+func resolveZAPExecutable() (string, error) {
+	launcher := zapLauncherName()
+	if override := strings.TrimSpace(os.Getenv("ARTEX_ZAP_PATH")); override != "" {
+		path := filepath.Clean(override)
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("ARTEX_ZAP_PATH 指向的 ZAP 不存在: %w", err)
+		}
+		if info.IsDir() {
+			path = filepath.Join(path, launcher)
+			info, err = os.Stat(path)
+			if err != nil {
+				return "", fmt.Errorf("ARTEX_ZAP_PATH 目录下未找到 %s: %w", launcher, err)
+			}
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("ARTEX_ZAP_PATH 不是可执行启动脚本: %s", path)
+		}
+		return path, nil
+	}
+
+	var candidates []string
+	if executable, err := os.Executable(); err == nil {
+		dir := filepath.Dir(executable)
+		candidates = append(candidates,
+			filepath.Join(dir, "..", "tools", "zap", launcher),
+			filepath.Join(dir, "tools", "zap", launcher),
+		)
+	}
+	switch runtime.GOOS {
+	case "linux":
+		candidates = append(candidates, "/opt/zap/zap.sh")
+	case "darwin":
+		candidates = append(candidates,
+			"/Applications/ZAP.app/Contents/Resources/zap.sh",
+			"/opt/homebrew/bin/zap.sh",
+			"/usr/local/bin/zap.sh",
+		)
+	}
+	if path, err := exec.LookPath(launcher); err == nil {
+		candidates = append(candidates, path)
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() {
+			return filepath.Clean(candidate), nil
+		}
+	}
+	return "", fmt.Errorf("未找到 ZAP：请使用完整版安装器，或设置 ARTEX_ZAP_PATH 指向 %s", launcher)
+}
+
+func newZAPCommand(executable string, args []string) *exec.Cmd {
+	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(executable), ".bat") {
+		commandArgs := append([]string{"/d", "/s", "/c", executable}, args...)
+		cmd := exec.Command("cmd.exe", commandArgs...)
+		cmd.Dir = filepath.Dir(executable)
+		return cmd
+	}
+	return exec.Command(executable, args...)
+}
+
+// ZAP reads add-ons from <dir>/plugin, so an isolated --dir must receive the
+// bundled .zap files before startup. Otherwise the MCP add-on is never loaded
+// even though it ships next to the launcher.
+func seedZAPPlugins(executable, home string) error {
+	sourceDir := filepath.Join(filepath.Dir(executable), "plugin")
+	entries, err := os.ReadDir(sourceDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("读取 %s 失败: %w", sourceDir, err)
+	}
+	pluginDir := filepath.Join(home, "plugin")
+	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
+		return fmt.Errorf("创建 %s 失败: %w", pluginDir, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".zap") {
+			continue
+		}
+		source := filepath.Join(sourceDir, entry.Name())
+		destination := filepath.Join(pluginDir, entry.Name())
+		if err := copyZAPPlugin(source, destination); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyZAPPlugin(source, destination string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return fmt.Errorf("打开 ZAP 插件 %s 失败: %w", source, err)
+	}
+	defer input.Close()
+	output, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("创建 ZAP 插件副本 %s 失败: %w", destination, err)
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		_ = output.Close()
+		return fmt.Errorf("复制 ZAP 插件 %s 失败: %w", source, err)
+	}
+	if err := output.Close(); err != nil {
+		return fmt.Errorf("保存 ZAP 插件副本 %s 失败: %w", destination, err)
+	}
+	return nil
 }
 
 // ensureZAPMCPPortAvailable rejects an existing listener instead of attaching a

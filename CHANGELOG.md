@@ -8,6 +8,9 @@
 
 ### 新增
 
+- 新增全平台懒人安装器：Linux/macOS 使用 `get.sh`，Windows 使用 `get.ps1` 与 `get.cmd`；无需 Docker 或预装 Go、Node.js、Java、PostgreSQL、Python，自动下载并校验 Release、生成配置、启动服务并注册开机自启。
+- 发布 `full` 完整版与 `lite` 极简版懒人包：完整版内置便携 PostgreSQL 16、ZAP 2.17（含 MCP 插件与 JRE 17）、sqlmap、ffuf、nuclei 及 nuclei-templates 和便携 Python；极简版仅包含 ARTEX 主程序与启动脚本，可连接已有 PostgreSQL。
+- 新增跨平台懒人包构建脚本与 GitHub Release 自动打包任务，支持 Linux/macOS/Windows 的 amd64 与 arm64 目标；`Dockerfile.lite` 新增 nuclei 及官方模板。
 - 任务详情的「测试资产」新增只读「搜索候选」视图。证据有变化时显示「待复核」和上次评估依据。
 - 已登记资产的人工核验可显示供应商返回的产品指纹，包括 FOFA 图标哈希、ZoomEye 图标 MD5、Shodan 公网 IP 指纹和 360 Quake 服务字段。
 - 完成任务前的覆盖度巡检：目标全部达成或前沿为空但覆盖度不足时，自动生成有上限的补测目标与高优先级意图，达到轮数上限后保留覆盖不足提示。
@@ -23,6 +26,13 @@
 - 应用内检查更新查询最新正式 Release 并忽略预发布版本；不符合正式/测试版规则的当前版本禁用一键更新并显示明确原因；更新卡片与版本说明同步新规则。
 - `get.sh`、`get.ps1` 与 `build.sh` 增加统一版本校验，`get.sh` 同时修复以 `--version` 等参数后跟值时的参数解析；发布工作流在编译前校验标签格式、`VERSION` 一致性与名称/预发布标志。
 - 版本更新为 `0.3.21`，并同步 Release 产物名、Kali 一键包名（`artex-pro-kali-oneclick-0.3.21.tar.gz`）、更新日志与安装文档。
+
+### 修复
+
+- 修复 Windows 一键安装脚本在 Windows PowerShell 5.1 下缺少 UTF-8 BOM 导致的解析失败，以及隐藏窗口运行 `start.bat` 时中文注释引发的问题。
+- 修复 Windows 内置 PostgreSQL 启动时因捕获输出管道阻塞、依赖缺失的 `pg_isready` 和中文 locale 导致的安装超时或警告。
+- 修复 ZAP 通过批处理启动器运行时未在自身目录执行、隔离数据目录未加载随包 MCP 插件，以及随包 `automation`、`reports`、`spider` 版本低于 MCP 依赖导致插件未启用的问题；完整版固定打包 MCP 0.4.0 及其兼容依赖。
+- 修复 Windows 内置便携 Python 隔离模式未将脚本目录加入搜索路径，导致完整包中的 sqlmap 与 sqlmap API 无法导入自身模块的问题。
 
 ## [0.3.20-huocai.1] - 2026-12-18
 

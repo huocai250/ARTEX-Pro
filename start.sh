@@ -18,7 +18,34 @@
 # 由 artex 自己在启动时完成，脚本保持傻瓜化。
 set -u
 
-cd "$(dirname "$0")" || exit 1
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+cd "$SCRIPT_DIR" || exit 1
+
+# Portable native bundles keep every optional tool under app/tools. Docker
+# images do not have these directories, so the checks are no-ops there.
+for tool_dir in zap sqlmap ffuf nuclei postgres/bin python python/bin jre/bin; do
+	if [ -d "$SCRIPT_DIR/tools/$tool_dir" ]; then
+		PATH="$SCRIPT_DIR/tools/$tool_dir:$PATH"
+	fi
+done
+export PATH
+if [ -d "$SCRIPT_DIR/tools/jre" ]; then
+	JAVA_HOME="$SCRIPT_DIR/tools/jre"
+	export JAVA_HOME
+fi
+
+# Native all-in-one installs use a user-owned PostgreSQL cluster in the sibling
+# data directory. External DSN and Docker installs skip this branch.
+if [ -z "${ARTEX_PG_DSN:-}" ] && [ -f "$SCRIPT_DIR/tools/postgres/bin/pg_ctl" ] && [ -f "$SCRIPT_DIR/../data/pgdata/PG_VERSION" ] && [ -f "$SCRIPT_DIR/../config.json" ]; then
+	PG_ROOT="$SCRIPT_DIR/tools/postgres"
+	PG_DATA="$SCRIPT_DIR/../data/pgdata"
+	LD_LIBRARY_PATH="$PG_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+	DYLD_LIBRARY_PATH="$PG_ROOT/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+	export LD_LIBRARY_PATH DYLD_LIBRARY_PATH
+	if ! "$PG_ROOT/bin/pg_ctl" -D "$PG_DATA" status >/dev/null 2>&1; then
+		"$PG_ROOT/bin/pg_ctl" -D "$PG_DATA" -l "$SCRIPT_DIR/../postgres.log" -o "-h 127.0.0.1 -p ${ARTEX_DB_PORT:-15432}" -w -t 60 start >/dev/null || echo "[artex] 警告：内置 PostgreSQL 启动失败，请查看 ../postgres.log" >&2
+	fi
+fi
 
 BIN=./artex
 [ -x "$BIN" ] || { echo "[artex] 找不到可执行文件 $BIN" >&2; exit 1; }

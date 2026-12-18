@@ -10,8 +10,16 @@ if errorlevel 1 (
   exit /b 1
 )
 echo [*] 获取 ARTEX-Pro 一键安装脚本...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; $p=Join-Path $env:TEMP ('artex-get-'+[Guid]::NewGuid().ToString('N')+'.ps1'); try { Invoke-WebRequest -UseBasicParsing '%ARTEX_RAW%/get.ps1' -OutFile $p; & $p } finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }"
+set "ARTEX_GET_PS1=%TEMP%\artex-get.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing '%ARTEX_RAW%/get.ps1' -OutFile '%ARTEX_GET_PS1%'"
+if errorlevel 1 (
+  echo [x] 下载安装脚本失败，请检查网络。
+  pause
+  exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ARTEX_GET_PS1%" %*
 set "RC=%ERRORLEVEL%"
+del /q "%ARTEX_GET_PS1%" >nul 2>nul
 if not "%RC%"=="0" (
   echo.
   echo [x] 安装未完成，退出码 %RC%。请查看上方错误信息。

@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1
+#
+# 轻量运行镜像：ARTEX 本体 + 高频 Web 测试工具，不含 ZAP/JRE/Playwright。
+# 数据库使用外部 PostgreSQL（通过 ARTEX_PG_DSN 指向），适合已有数据库的部署环境。
+# 构建前需准备 dist/<TARGETARCH>/artex（与主 Dockerfile 相同）。
+FROM python:3.12-slim-bookworm
+ARG TARGETARCH
+ARG ARTEX_VERSION=dev
+ARG FFUF_VERSION=2.3.0
+ARG NUCLEI_VERSION=3.11.1
+ARG NUCLEI_TEMPLATES_VERSION=10.5.4
+ARG SQLMAP_COMMIT=eca9ff2e134f66a69fa64b1715b9cfcf9a1164bc
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl wget ripgrep git jq unzip \
+      dnsutils iputils-ping netcat-openbsd whois nmap \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) ffuf_sha256=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb ;; \
+      arm64) ffuf_sha256=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8 ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    ffuf_archive="ffuf_${FFUF_VERSION}_linux_${TARGETARCH}.tar.gz"; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/ffuf/ffuf/releases/download/v${FFUF_VERSION}/${ffuf_archive}" -o "/tmp/${ffuf_archive}"; \
+    echo "${ffuf_sha256}  /tmp/${ffuf_archive}" | sha256sum -c -; \
+    mkdir -p /tmp/ffuf; \
+    tar -xzf "/tmp/${ffuf_archive}" -C /tmp/ffuf ffuf; \
+    install -D -m 0755 /tmp/ffuf/ffuf /usr/local/bin/ffuf; \
+    case "${TARGETARCH}" in \
+      amd64) nuclei_sha256=ea63d4ae232808cd7c6bc00d0142428e231fab59dae01042246097d195835ab6 ;; \
+      arm64) nuclei_sha256=8044e3d9768ba0a744b2872c1a87e813006f013da97ca9f50f7661a4203bec07 ;; \
+    esac; \
+    nuclei_archive="nuclei_${NUCLEI_VERSION}_linux_${TARGETARCH}.zip"; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/${nuclei_archive}" -o "/tmp/${nuclei_archive}"; \
+    echo "${nuclei_sha256}  /tmp/${nuclei_archive}" | sha256sum -c -; \
+    mkdir -p /tmp/nuclei; \
+    unzip -q "/tmp/${nuclei_archive}" nuclei -d /tmp/nuclei; \
+    install -D -m 0755 /tmp/nuclei/nuclei /usr/local/bin/nuclei-bin; \
+    nuclei_tpl_sha256=eafbbda9fa5a59451860076a32896487006d93d794ffb39300b70f2dd9bfde12; \
+    nuclei_tpl_zip="nuclei-templates-${NUCLEI_TEMPLATES_VERSION}.zip"; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/projectdiscovery/nuclei-templates/archive/refs/tags/v${NUCLEI_TEMPLATES_VERSION}.zip" -o "/tmp/${nuclei_tpl_zip}"; \
+    echo "${nuclei_tpl_sha256}  /tmp/${nuclei_tpl_zip}" | sha256sum -c -; \
+    mkdir -p /tmp/nuclei-templates; \
+    unzip -q "/tmp/${nuclei_tpl_zip}" -d /tmp/nuclei-templates; \
+    mv "/tmp/nuclei-templates/nuclei-templates-${NUCLEI_TEMPLATES_VERSION}" /opt/nuclei-templates; \
+    printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/nuclei-bin -duc -t /opt/nuclei-templates "$@"' > /usr/local/bin/nuclei; \
+    chmod 0755 /usr/local/bin/nuclei; \
+    mkdir -p /opt/sqlmap; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/sqlmapproject/sqlmap/archive/${SQLMAP_COMMIT}.tar.gz" -o /tmp/sqlmap.tar.gz; \
+    tar -xzf /tmp/sqlmap.tar.gz --strip-components=1 -C /opt/sqlmap; \
+    chmod 0755 /opt/sqlmap/sqlmap.py; \
+    printf '%s\n' '#!/bin/sh' 'exec python3 /opt/sqlmap/sqlmap.py "$@"' > /usr/local/bin/sqlmap; \
+    chmod 0755 /usr/local/bin/sqlmap; \
+    rm -rf /tmp/ffuf /tmp/nuclei /tmp/nuclei-templates "/tmp/${ffuf_archive}" "/tmp/${nuclei_archive}" "/tmp/${nuclei_tpl_zip}" /tmp/sqlmap.tar.gz
+
+WORKDIR /app
+COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
+COPY dist/${TARGETARCH}/artex /app/artex
+COPY start.sh /app/start.sh
+COPY skills/ /app/skills/
+RUN chmod +x /app/artex /app/start.sh
+VOLUME ["/app/data"]
+EXPOSE 8787 8788
+ENTRYPOINT ["/app/start.sh"]
+CMD ["-addr", ":8787", "-proxy", ":8788"]
+LABEL org.opencontainers.image.version="${ARTEX_VERSION}"

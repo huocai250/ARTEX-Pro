@@ -68,3 +68,6 @@ cyberspace-search.key
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+
+# 本地工具链、下载缓存与冒烟测试目录，不提交
+/_tools/
