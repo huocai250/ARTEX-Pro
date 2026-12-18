@@ -124,7 +124,12 @@ python_unix_download() {
 jre_cache_name() { printf 'jre-%s-%s' "$1" "$2"; }
 jre_download() {
     local os="$1" arch="$2" api_arch dest json link name sha
-    if [ "$os" = "windows" ]; then api_os="windows"; else api_os="$os"; fi
+    # Adoptium 使用 macOS 渠道名 mac；值 darwin 只用于本项目内部目标名。
+    case "$os" in
+        windows) api_os="windows" ;;
+        darwin) api_os="mac" ;;
+        *) api_os="$os" ;;
+    esac
     case "$arch" in amd64) api_arch="x64" ;; arm64) api_arch="aarch64" ;; esac
     dest="$CACHE_DIR/$(jre_cache_name "$os" "$arch").archive"
     json="$CACHE_DIR/$(jre_cache_name "$os" "$arch").json"
@@ -267,7 +272,13 @@ for target in "${TARGETS[@]}"; do
     jre_name="$(jre_archive "$os" "$arch")"
     case "$jre_name" in
         *.zip) unzip -q "$jre_file" -d "$jre_tmp"; cp -a "$jre_tmp"/*/. "$root/tools/jre/" ;;
-        *.tar.gz) tar -xzf "$jre_file" -C "$jre_tmp" --strip-components=1; cp -a "$jre_tmp/." "$root/tools/jre/" ;;
+        *.tar.gz)
+            tar -xzf "$jre_file" -C "$jre_tmp" --strip-components=1
+            jre_src="$jre_tmp"
+            # macOS 的 Temurin 归档保留 Contents/Home 包层次；统一提升为 tools/jre/{bin,lib}。
+            if [ -f "$jre_tmp/Contents/Home/bin/java" ]; then jre_src="$jre_tmp/Contents/Home"; fi
+            cp -a "$jre_src/." "$root/tools/jre/"
+            ;;
         *) die "未知 JRE 归档格式：$jre_name" ;;
     esac
     if [ "$os" = "windows" ]; then jre_bin="$root/tools/jre/bin/java.exe"; else jre_bin="$root/tools/jre/bin/java"; fi
