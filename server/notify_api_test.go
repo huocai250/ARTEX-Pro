@@ -85,10 +85,21 @@ func newNotifyFixture(t *testing.T) *notifyFixture {
 			t.Logf("清理通知事件失败: %v", err)
 		}
 	})
-	// 总开关必须是开的（其它用例可能关过它）。
-	if err := pg.SetBool(settingNotifyEnabled, true); err != nil {
+	// 本文件只手动驱动自建渠道，不能让服务后台的 Notifier 抢走待发消息。
+	// 其它测试会用 context.Background() 启动服务且不关闭，后台 Notifier 仍可能
+	// 在下一个 tick 扫到本用例的假渠道；若它先领取，手动投递就会查不到任务，
+	// 且后台投递使用设置里的 public_base_url，导致回链断言随机失败。
+	// 手动 stepRealtime/stepDigest 不读取总开关，因此这里关掉全局开关，
+	// 用例结束后恢复原值。
+	previousEnabled := pg.GetBool(settingNotifyEnabled, true)
+	if err := pg.SetBool(settingNotifyEnabled, false); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := pg.SetBool(settingNotifyEnabled, previousEnabled); err != nil {
+			t.Logf("恢复通知总开关失败: %v", err)
+		}
+	})
 	return f
 }
 

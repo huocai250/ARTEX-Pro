@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -336,6 +338,143 @@ func evalJSValue(ctx context.Context, client *cdpClient, expression string) (jso
 	return out.Result.Value, "", nil
 }
 
+type headlessBrowserProcess struct {
+	cmd     *exec.Cmd
+	done    chan struct{}
+	waitErr error
+	output  *bytes.Buffer
+	port    int
+}
+
+func (p *headlessBrowserProcess) stop() {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		return
+	}
+	_ = p.cmd.Process.Kill()
+	select {
+	case <-p.done:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+func browserOutputTail(out string) string {
+	msg := strings.TrimSpace(out)
+	if len(msg) > 1800 {
+		msg = msg[len(msg)-1800:]
+	}
+	return msg
+}
+
+func reserveBrowserDebugPort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := ln.Close(); err != nil {
+		return 0, err
+	}
+	return port, nil
+}
+
+// startHeadlessBrowser 使用显式回环调试端口并主动探测 /json/version。
+// 部分 Linux 无头环境不生成 DevToolsActivePort，或把监听地址写入被丢弃的 stdout。
+func startHeadlessBrowser(runCtx context.Context, exe, userDir, headlessFlag string, input browserXSSInput) (*headlessBrowserProcess, error) {
+	port, err := reserveBrowserDebugPort()
+	if err != nil {
+		return nil, fmt.Errorf("分配浏览器调试端口失败: %w", err)
+	}
+	args := []string{
+		headlessFlag, "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
+		"--remote-debugging-address=127.0.0.1", "--remote-debugging-port=" + strconv.Itoa(port), "--user-data-dir=" + userDir,
+		"--no-first-run", "--no-default-browser-check", "--disable-extensions",
+		"--disable-background-networking", "--ignore-certificate-errors", "--window-size=1280,900",
+	}
+	if proxy := strings.TrimSpace(input.Proxy); proxy != "" {
+		args = append(args, "--proxy-server="+proxy)
+	}
+	args = append(args, "about:blank")
+	cmd := exec.CommandContext(runCtx, exe, args...)
+	output := &bytes.Buffer{}
+	cmd.Stdout = output
+	cmd.Stderr = output
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("启动无头浏览器失败: %w", err)
+	}
+	proc := &headlessBrowserProcess{cmd: cmd, done: make(chan struct{}), output: output, port: port}
+	go func() {
+		proc.waitErr = cmd.Wait()
+		close(proc.done)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	client := &http.Client{Timeout: 400 * time.Millisecond}
+	versionURL := fmt.Sprintf("http://127.0.0.1:%d/json/version", port)
+	for {
+		select {
+		case <-proc.done:
+			return nil, fmt.Errorf("浏览器提前退出（%v）: %s", proc.waitErr, browserOutputTail(output.String()))
+		default:
+		}
+		reqCtx, cancel := context.WithTimeout(runCtx, 400*time.Millisecond)
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, versionURL, nil)
+		if reqErr == nil {
+			resp, doErr := client.Do(req)
+			if doErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+				_ = resp.Body.Close()
+				cancel()
+				if resp.StatusCode == http.StatusOK {
+					return proc, nil
+				}
+			} else {
+				cancel()
+			}
+		} else {
+			cancel()
+		}
+		if time.Now().After(deadline) {
+			proc.stop()
+			return nil, fmt.Errorf("等待浏览器调试端口超时: %s", browserOutputTail(output.String()))
+		}
+		select {
+		case <-proc.done:
+			return nil, fmt.Errorf("浏览器提前退出（%v）: %s", proc.waitErr, browserOutputTail(output.String()))
+		case <-runCtx.Done():
+			proc.stop()
+			return nil, runCtx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func launchHeadlessBrowser(runCtx context.Context, exe, rootDir string, input browserXSSInput) (*headlessBrowserProcess, error) {
+	var errs []string
+	attempts := []struct {
+		name string
+		flag string
+	}{
+		{name: "new", flag: "--headless=new"},
+		{name: "legacy", flag: "--headless"},
+	}
+	for _, attempt := range attempts {
+		profileDir := filepath.Join(rootDir, attempt.name)
+		if err := os.MkdirAll(profileDir, 0o700); err != nil {
+			errs = append(errs, fmt.Sprintf("%s 创建配置目录失败: %v", attempt.name, err))
+			continue
+		}
+		proc, err := startHeadlessBrowser(runCtx, exe, profileDir, attempt.flag, input)
+		if err == nil {
+			return proc, nil
+		}
+		errs = append(errs, fmt.Sprintf("%s: %v", attempt.name, err))
+		if runCtx.Err() != nil {
+			break
+		}
+	}
+	return nil, fmt.Errorf("%s", strings.Join(errs, "; "))
+}
+
 func verifyBrowserXSS(ctx context.Context, exe string, input browserXSSInput) (browserXSSResult, error) {
 	result := browserXSSResult{
 		Browser: exe, URL: input.URL, Dialogs: []string{}, HookEvents: []xssHookEvent{},
@@ -369,73 +508,16 @@ func verifyBrowserXSS(ctx context.Context, exe string, input browserXSSInput) (b
 	if err != nil {
 		return result, fmt.Errorf("创建浏览器临时目录失败: %w", err)
 	}
-	args := []string{
-		"--headless=new", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage",
-		"--remote-debugging-port=0", "--user-data-dir=" + userDir,
-		"--no-first-run", "--no-default-browser-check", "--disable-extensions",
-		"--disable-background-networking", "--ignore-certificate-errors", "--window-size=1280,900",
-	}
-	if proxy := strings.TrimSpace(input.Proxy); proxy != "" {
-		args = append(args, "--proxy-server="+proxy)
-	}
-	args = append(args, "about:blank")
-	cmd := exec.CommandContext(runCtx, exe, args...)
-	cmd.Stdout = io.Discard
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
+	proc, err := launchHeadlessBrowser(runCtx, exe, userDir, input)
+	if err != nil {
 		_ = os.RemoveAll(userDir)
 		return result, fmt.Errorf("启动无头浏览器失败: %w", err)
 	}
-	procDone := make(chan struct{})
-	var waitErr error
-	go func() {
-		waitErr = cmd.Wait()
-		close(procDone)
-	}()
+	port := proc.port
 	defer func() {
-		_ = cmd.Process.Kill()
-		select {
-		case <-procDone:
-		case <-time.After(2 * time.Second):
-		}
+		proc.stop()
 		_ = os.RemoveAll(userDir)
-		_ = waitErr
 	}()
-
-	portFile := filepath.Join(userDir, "DevToolsActivePort")
-	var port int
-	portDeadline := time.Now().Add(10 * time.Second)
-	for port == 0 {
-		data, readErr := os.ReadFile(portFile)
-		if readErr == nil {
-			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-			if len(lines) >= 2 {
-				if _, scanErr := fmt.Sscanf(strings.TrimSpace(lines[0]), "%d", &port); scanErr != nil {
-					port = 0
-				}
-			}
-		}
-		if port > 0 {
-			break
-		}
-		select {
-		case <-procDone:
-			msg := strings.TrimSpace(stderr.String())
-			if len(msg) > 600 {
-				msg = msg[len(msg)-600:]
-			}
-			return result, fmt.Errorf("浏览器提前退出（%v）: %s", waitErr, msg)
-		case <-time.After(80 * time.Millisecond):
-		}
-		if time.Now().After(portDeadline) {
-			msg := strings.TrimSpace(stderr.String())
-			if len(msg) > 600 {
-				msg = msg[len(msg)-600:]
-			}
-			return result, fmt.Errorf("等待浏览器调试端口超时: %s", msg)
-		}
-	}
 	wsURL, err := createCDPTarget(runCtx, port)
 	if err != nil {
 		return result, fmt.Errorf("创建浏览器调试目标失败: %w", err)
