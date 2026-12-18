@@ -191,7 +191,9 @@ export function UpdateCard() {
           <DownloadIcon className="size-4" />
           版本与更新
         </CardTitle>
-        <CardDescription>从 GitHub 检查并安装新版本。更新会重启程序，正在运行的任务会被中断。</CardDescription>
+        <CardDescription>
+          从 GitHub 获取最新正式版（X.Y.Z）；测试版格式为 X.Y.Z-rc.N。更新会重启程序，正在运行的任务会被中断。
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-2 text-sm">

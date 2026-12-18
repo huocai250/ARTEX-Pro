@@ -58,6 +58,54 @@ func TestSetUpstreamProxyStoreClear(t *testing.T) {
 	}
 }
 
+func TestUpstreamProxyPoolRotatesOnWAF(t *testing.T) {
+	tr := &Traffic{}
+	pool := "http://10.0.0.1:8080, socks5://10.0.0.2:1080, http://10.0.0.3:3128"
+	if err := tr.SetUpstreamProxyPool(pool); err != nil {
+		t.Fatalf("SetUpstreamProxyPool: %v", err)
+	}
+	want := []string{"10.0.0.1:8080", "10.0.0.2:1080", "10.0.0.3:3128", "10.0.0.1:8080"}
+	for i, host := range want {
+		u := tr.upstream.Load()
+		if u == nil || u.Host != host {
+			t.Fatalf("step %d upstream = %v, want %s", i, u, host)
+		}
+		tr.rotateUpstreamOnWAF()
+	}
+	single := &Traffic{}
+	if err := single.SetUpstreamProxy("http://10.0.0.9:8080"); err != nil {
+		t.Fatal(err)
+	}
+	single.rotateUpstreamOnWAF()
+	if got := single.upstream.Load(); got == nil || got.Host != "10.0.0.9:8080" {
+		t.Fatalf("single upstream should not rotate: %v", got)
+	}
+	if err := single.SetUpstreamProxyPool("nope://bad"); err == nil {
+		t.Fatal("invalid proxy pool should be rejected")
+	}
+	if got := single.upstream.Load(); got == nil || got.Host != "10.0.0.9:8080" {
+		t.Fatalf("invalid pool mutated upstream: %v", got)
+	}
+}
+
+func TestRandomWAFUserAgentChangesIdentity(t *testing.T) {
+	for i := 0; i < 30; i++ {
+		got := randomWAFUserAgent("curl/8.0")
+		if got == "" || got == "curl/8.0" {
+			t.Fatalf("rotated UA = %q", got)
+		}
+		for _, known := range wafUserAgents {
+			if got != known {
+				continue
+			}
+			next := randomWAFUserAgent(got)
+			if next == got {
+				t.Fatalf("randomWAFUserAgent repeated excluded UA %q", got)
+			}
+		}
+	}
+}
+
 func TestProxyAddr(t *testing.T) {
 	cases := []struct {
 		addr string

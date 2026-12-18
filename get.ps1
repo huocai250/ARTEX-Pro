@@ -52,6 +52,9 @@ if (-not $Version) {
     $Version = [string]$release.tag_name
     if (-not $Version) { throw '无法解析最新 Release 标签。' }
 }
+if ($Version -notmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$') {
+    throw "版本标签 $Version 不符合规则：正式版 X.Y.Z，测试版 X.Y.Z-rc.N（N 为正整数）。"
+}
 $VersionNumber = $Version.TrimStart('v')
 $Asset = "artex-$VersionNumber-windows-amd64.zip"
 $DownloadBase = if ($env:ARTEX_DOWNLOAD_BASE) { $env:ARTEX_DOWNLOAD_BASE.TrimEnd('/') } else { "https://github.com/$RepoOwner/$RepoName/releases/download/$Version" }

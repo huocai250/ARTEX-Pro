@@ -3,7 +3,7 @@
 <p align="center">AI 驱动的自主渗透测试系统 · Go 后端 + Next.js 内嵌前端 + PostgreSQL</p>
 
 <p align="center">
-<a href="https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.20-huocai.2">下载 v0.3.20-huocai.2</a> ·
+<a href="https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.21">下载 v0.3.21</a> ·
 <a href="https://github.com/huocai250/ARTEX-Pro/issues">问题反馈</a> ·
 <a href="https://github.com/wpsec/ARTEX-Pro">上游项目</a>
 </p>
@@ -37,13 +37,13 @@
 ### 3. 跨平台 Release 与一键安装器
 
 - 预编译 **Linux amd64 / arm64、macOS amd64 / arm64（Intel / Apple Silicon）、Windows amd64** 五个平台的原生程序包，内嵌 Next.js 前端、`skills/` 与启动脚本，运行时不要求安装 Go 或 Node.js。
-- 提供 `get.sh`（Linux / macOS）和 `get.ps1` / `get.cmd`（Windows x64）一键安装器：自动查询本仓库最新 Release、下载对应包、用 `SHA256SUMS` 校验、解压并保留数据目录升级；可自动用 Docker 启动本机 PostgreSQL，也可连接已有 PostgreSQL。
-- 应用内「设置 → 版本与更新」的检查更新、一键更新与安装器使用同一个固定发布源 **huocai250/ARTEX-Pro**（设置卡片会显示更新源），不读取上游 `wpsec` 仓库；支持识别并比较 `v0.3.20-huocai.N` 修订版本。
+- 提供 `get.sh`（Linux / macOS）和 `get.ps1` / `get.cmd`（Windows x64）一键安装器：自动查询本仓库最新正式 Release、下载对应包、用 `SHA256SUMS` 校验、解压并保留数据目录升级；可自动用 Docker 启动本机 PostgreSQL，也可连接已有 PostgreSQL。
+- 应用内「设置 → 版本与更新」的检查更新、一键更新与安装器使用同一个固定发布源 **huocai250/ARTEX-Pro**（设置卡片会显示更新源），不读取上游 `wpsec` 仓库。版本规则为正式版 `ARTEX-Pro X.Y.Z`（Git 标签 `vX.Y.Z`）与测试版 `ARTEX-Pro X.Y.Z-rc.N`（标签 `vX.Y.Z-rc.N`，`rc` 小写，`N` 为正整数）；同一主版本内 `rc.1 < rc.2 < rc.10 < X.Y.Z`，更高主版本优先。`rc` 版本仅用于测试，正式更新源忽略预发布版本；不符合规则的其他版本后缀会禁用一键更新，不影响手工安装器覆盖升级。
 - Release 同时发布 `SHA256SUMS` 与 Kali 完整工具包。
 
 ### 4. 带完整安全工具链的 Kali 离线部署包
 
-另在 Release 中提供 `artex-pro-kali-oneclick-0.3.20.tar.gz`，适合希望在一个镜像内直接使用 ZAP、sqlmap、ffuf、nuclei 的使用者。它在本地旧运行时镜像之上离线补齐并验证：
+另在 Release 中提供 `artex-pro-kali-oneclick-0.3.21.tar.gz`，适合希望在一个镜像内直接使用 ZAP、sqlmap、ffuf、nuclei 的使用者。它在本地旧运行时镜像之上离线补齐并验证：
 
 | 工具 | 版本 | 位置 / 说明 |
 | --- | --- | --- |
@@ -67,7 +67,7 @@
 | Linux x86_64 / arm64 | `get.sh` 一键安装 | `curl`、`unzip`（或 `python3`）；Docker Engine 或自备 PostgreSQL |
 | macOS Intel / Apple Silicon | `get.sh` 一键安装 | `curl`、`unzip`（或 `python3`）；Docker Desktop/Colima 等可用 Docker，或自备 PostgreSQL |
 | 已有 PostgreSQL，不想用 Docker | 任一原生一键安装器 + `ARTEX_PG_DSN`，或手动解压 Release | 可访问的 PostgreSQL 数据库与账号 |
-| Kali，想开箱使用 ZAP/sqlmap/ffuf/nuclei | Release 中的 `artex-pro-kali-oneclick-0.3.20.tar.gz` | Kali amd64、普通用户 + `sudo`、初始 apt/npm 网络 |
+| Kali，想开箱使用 ZAP/sqlmap/ffuf/nuclei | Release 中的 `artex-pro-kali-oneclick-0.3.21.tar.gz` | Kali amd64、普通用户 + `sudo`、初始 apt/npm 网络 |
 | 二次开发 / 自定义构建 | 按本文「从源码构建」自行编译 | Go 1.26.11+、Node.js 20+、npm、Docker Compose（构建镜像时） |
 
 安装完成后打开 `http://127.0.0.1:8787/setup` 设置管理员密码，再在「LLM 配置」填写模型 API Key。
@@ -76,7 +76,7 @@
 
 `get.sh` / `get.ps1` 执行以下流程：
 
-1. 未指定 `ARTEX_VERSION` 时查询 `huocai250/ARTEX-Pro` 最新 Release，按当前系统与 CPU 架构选择 zip。
+1. 未指定 `ARTEX_VERSION` 时查询 `huocai250/ARTEX-Pro` 最新正式 Release，按当前系统与 CPU 架构选择 zip；测试版通过 `ARTEX_VERSION=vX.Y.Z-rc.N` 或 `--version` 显式指定。
 2. 下载 zip 与 `SHA256SUMS`，校验文件长度和 SHA-256；不匹配立即中止。
 3. 解压到安装目录下的 `app/`，保留已有 `data/` 与 `config.json`；旧 `app/` 先移到临时备份，替换失败时回滚。
 4. 如果未设置 `ARTEX_PG_DSN` 且没有已有 `config.json`：检查 Docker，创建仅监听 `127.0.0.1:15432` 的 `postgres:16-alpine` 容器 `artex-pro-pg`，生成随机数据库密码并写入仅当前用户可读的 `config.json`。已有容器由本安装器创建时复用其密码，重复运行不会重新生成密码。
@@ -101,7 +101,7 @@ curl -fsSL https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.sh | b
 ```bash
 # 以管道方式传环境变量时，把变量放在 bash 前
 curl -fsSL https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.sh | \
-  ARTEX_VERSION=v0.3.20-huocai.2 ARTEX_HOME="$HOME/artex-pro" \
+  ARTEX_VERSION=v0.3.21 ARTEX_HOME="$HOME/artex-pro" \
   ARTEX_HTTP_PORT=8787 ARTEX_PROXY_PORT=8788 bash
 ```
 
@@ -110,7 +110,7 @@ curl -fsSL https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.sh | \
 ```bash
 curl -fL -o get.sh https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.sh
 bash get.sh --help
-bash get.sh --version v0.3.20-huocai.2 --dir "$HOME/artex-pro"
+bash get.sh --version v0.3.21 --dir "$HOME/artex-pro"
 ```
 
 支持的命令行参数：`--version`、`--dir`、`--http-port`、`--proxy-port`、`--db-port`、`--db-dsn`、`--no-start`、`--foreground`、`--help`。
@@ -126,7 +126,7 @@ irm https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.ps1 | iex
 指定版本或端口：
 
 ```powershell
-$env:ARTEX_VERSION = 'v0.3.20-huocai.2'
+$env:ARTEX_VERSION = 'v0.3.21'
 $env:ARTEX_HOME = 'D:\Tools\ARTEX-Pro'
 $env:ARTEX_HTTP_PORT = '8787'
 irm https://raw.githubusercontent.com/huocai250/ARTEX-Pro/main/get.ps1 | iex
@@ -150,7 +150,7 @@ Linux / macOS：
 
 ```bash
 ARTEX_PG_DSN='postgres://artex:你的密码@127.0.0.1:5432/artex?sslmode=disable' \
-  bash get.sh --version v0.3.20-huocai.2
+  bash get.sh --version v0.3.21
 ```
 
 Windows PowerShell：
@@ -168,7 +168,7 @@ Linux/macOS 的 `get.sh` 与 Windows 的 `get.ps1` 使用相同的环境变量�
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `ARTEX_VERSION` | 最新 Release 标签 | 固定版本，如 `v0.3.20-huocai.2` |
+| `ARTEX_VERSION` | 最新正式 Release 标签 | 固定正式版如 `v0.3.21`，或测试版如 `v0.3.21-rc.1` |
 | `ARTEX_HOME` | `~/.artex-pro` / `%LOCALAPPDATA%\ARTEX-Pro` | 安装根目录，含 `app/`、`data/`、`config.json`、`artex.log`、`artex.pid` |
 | `ARTEX_BIND` | `127.0.0.1` | HTTP 监听地址；仅本机使用不要改成 `0.0.0.0` |
 | `ARTEX_HTTP_PORT` | `8787` | Web/API 端口 |
@@ -182,12 +182,12 @@ Linux/macOS 的 `get.sh` 与 Windows 的 `get.ps1` 使用相同的环境变量�
 | `ARTEX_FOREGROUND` | `0` | 设为 `1` 前台运行，便于看日志（Linux/macOS；Windows 也可用） |
 | `ARTEX_RESTART` | `0` | 设为 `1` 重装后重启本安装器记录的旧进程；默认只更新文件不重启 |
 | `ARTEX_DOWNLOAD_BASE` | GitHub Release 下载地址 | 镜像/内网下载基址；`SHA256SUMS` 也从该地址读取 |
-| `ARTEX_REPO_OWNER` / `ARTEX_REPO_NAME` | `huocai250` / `ARTEX-Pro` | 查询最新 Release 时使用的仓库（`get.sh` 支持，`get.ps1` 支持前两项） |
+| `ARTEX_REPO_OWNER` / `ARTEX_REPO_NAME` | `huocai250` / `ARTEX-Pro` | 查询最新正式 Release 时使用的仓库（`get.sh` 支持，`get.ps1` 支持前两项） |
 
 示例：仅安装不启动、装好后手工配置：
 
 ```bash
-ARTEX_NO_START=1 ARTEX_HOME="$HOME/artex-pro" bash get.sh --version v0.3.20-huocai.2
+ARTEX_NO_START=1 ARTEX_HOME="$HOME/artex-pro" bash get.sh --version v0.3.21
 ```
 
 安装后首次运行管理员设置前，健康检查接口 `/api/health` 即可返回 200，不代表已设置管理员密码。
@@ -196,17 +196,17 @@ ARTEX_NO_START=1 ARTEX_HOME="$HOME/artex-pro" bash get.sh --version v0.3.20-huoc
 
 ## 四、手动安装 Release 二进制
 
-Release 页面：[v0.3.20-huocai.2](https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.20-huocai.2)。对应文件：
+Release 页面：[v0.3.21](https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.21)。对应文件：
 
 | 系统 | 架构 | 文件名 |
 | --- | --- | --- |
-| Linux | x86_64 / amd64 | `artex-0.3.20-huocai.2-linux-amd64.zip` |
-| Linux | arm64 / aarch64 | `artex-0.3.20-huocai.2-linux-arm64.zip` |
-| macOS | Intel / amd64 | `artex-0.3.20-huocai.2-darwin-amd64.zip` |
-| macOS | Apple Silicon / arm64 | `artex-0.3.20-huocai.2-darwin-arm64.zip` |
-| Windows | x64 / amd64 | `artex-0.3.20-huocai.2-windows-amd64.zip` |
+| Linux | x86_64 / amd64 | `artex-0.3.21-linux-amd64.zip` |
+| Linux | arm64 / aarch64 | `artex-0.3.21-linux-arm64.zip` |
+| macOS | Intel / amd64 | `artex-0.3.21-darwin-amd64.zip` |
+| macOS | Apple Silicon / arm64 | `artex-0.3.21-darwin-arm64.zip` |
+| Windows | x64 / amd64 | `artex-0.3.21-windows-amd64.zip` |
 
-下载地址格式为 `https://github.com/huocai250/ARTEX-Pro/releases/download/v0.3.20-huocai.2/<文件名>`，同目录 `SHA256SUMS` 提供全部文件的 SHA-256。每个 zip 内有一级同名目录，包含 `artex`（Windows 为 `artex.exe`）、`start.sh` / `start.bat`、`skills/`、`config.example.json` 等。
+下载地址格式为 `https://github.com/huocai250/ARTEX-Pro/releases/download/v0.3.21/<文件名>`，同目录 `SHA256SUMS` 提供全部文件的 SHA-256。每个 zip 内有一级同名目录，包含 `artex`（Windows 为 `artex.exe`）、`start.sh` / `start.bat`、`skills/`、`config.example.json` 等。
 
 ### 1. 准备 PostgreSQL
 
@@ -229,23 +229,23 @@ docker run -d --name artex-pro-pg \
 **Linux x86_64 示例：**
 
 ```bash
-curl -fLO https://github.com/huocai250/ARTEX-Pro/releases/download/v0.3.20-huocai.2/artex-0.3.20-huocai.2-linux-amd64.zip
-unzip artex-0.3.20-huocai.2-linux-amd64.zip
-cd artex-0.3.20-huocai.2-linux-amd64
+curl -fLO https://github.com/huocai250/ARTEX-Pro/releases/download/v0.3.21/artex-0.3.21-linux-amd64.zip
+unzip artex-0.3.21-linux-amd64.zip
+cd artex-0.3.21-linux-amd64
 export ARTEX_PG_DSN='postgres://artex:密码@127.0.0.1:15432/artex?sslmode=disable'
 ./start.sh -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788 -data "$PWD/data"
 ```
 
-**macOS Apple Silicon 示例：** 将上面 zip 换为 `artex-0.3.20-huocai.2-darwin-arm64.zip`，解压后 `cd artex-0.3.20-huocai.2-darwin-arm64`，其余命令相同；Intel Mac 使用 `darwin-amd64`。若 Gatekeeper 阻止首次运行，在「系统设置 → 隐私与安全性」中允许该文件，或从源码自行签名构建。
+**macOS Apple Silicon 示例：** 将上面 zip 换为 `artex-0.3.21-darwin-arm64.zip`，解压后 `cd artex-0.3.21-darwin-arm64`，其余命令相同；Intel Mac 使用 `darwin-amd64`。若 Gatekeeper 阻止首次运行，在「系统设置 → 隐私与安全性」中允许该文件，或从源码自行签名构建。
 
 **Windows x64（PowerShell）：**
 
 ```powershell
-$tag = 'v0.3.20-huocai.2'
-$file = 'artex-0.3.20-huocai.2-windows-amd64.zip'
+$tag = 'v0.3.21'
+$file = 'artex-0.3.21-windows-amd64.zip'
 Invoke-WebRequest -UseBasicParsing "https://github.com/huocai250/ARTEX-Pro/releases/download/$tag/$file" -OutFile $file
 Expand-Archive -LiteralPath $file -DestinationPath .
-Set-Location '.\artex-0.3.20-huocai.2-windows-amd64'
+Set-Location '.\artex-0.3.21-windows-amd64'
 $env:ARTEX_PG_DSN = 'postgres://artex:密码@127.0.0.1:15432/artex?sslmode=disable'
 .\start.bat -addr 127.0.0.1:8787 -proxy 127.0.0.1:8788 -data "$PWD\data"
 ```
@@ -259,10 +259,10 @@ $env:ARTEX_PG_DSN = 'postgres://artex:密码@127.0.0.1:15432/artex?sslmode=disab
 需要 ZAP、sqlmap、ffuf、nuclei 的用户可直接从 Release 下载约 380 MB 的完整 tar.gz：
 
 ```bash
-tag='v0.3.20-huocai.2'
-curl -fLO "https://github.com/huocai250/ARTEX-Pro/releases/download/$tag/artex-pro-kali-oneclick-0.3.20.tar.gz"
-tar -xzf artex-pro-kali-oneclick-0.3.20.tar.gz
-cd artex-pro-kali-oneclick-0.3.20
+tag='v0.3.21'
+curl -fLO "https://github.com/huocai250/ARTEX-Pro/releases/download/$tag/artex-pro-kali-oneclick-0.3.21.tar.gz"
+tar -xzf artex-pro-kali-oneclick-0.3.21.tar.gz
+cd artex-pro-kali-oneclick-0.3.21
 sudo apt-get update && sudo apt-get install -y curl ca-certificates
 bash install-kali.sh
 ```
@@ -275,7 +275,7 @@ bash install-kali.sh
 
 ## 六、从源码构建
 
-需要 Go 1.26.11+、Node.js 20+（推荐 22）、npm、Docker（构建容器镜像时需要）。版本号在根目录 [VERSION](VERSION)，本次修改版发行标签为 `v0.3.20-huocai.2`。
+需要 Go 1.26.11+、Node.js 20+（推荐 22）、npm、Docker（构建容器镜像时需要）。版本号在根目录 [VERSION](VERSION)，本次修改版发行标签为 `v0.3.21`。
 
 ```bash
 # 1. 编译前端静态资源并同步给 Go embed
@@ -287,14 +287,14 @@ rm -rf server/webui/dist
 cp -r web/out server/webui/dist
 
 # 2. 编译当前平台的 Linux/本机原生程序（示例为 linux/amd64；本机 Windows/macOS 开发可直接 go build）
-ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.20-huocai.2 ./build.sh --target linux/amd64 --no-compress
+ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.21 ./build.sh --target linux/amd64 --no-compress
 # 或开发时直接运行（Linux/macOS）：go run ./cmd/artex
 
 # 3. 交叉打包全部 Release zip（Linux 环境）
-ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.20-huocai.2 ARTEX_COMPRESS=0 ARTEX_PACKAGE=1 ./build.sh --release
+ARTEX_SKIP_FRONTEND=1 ARTEX_BUILD_VERSION=v0.3.21 ARTEX_COMPRESS=0 ARTEX_PACKAGE=1 ./build.sh --release
 ```
 
-`build.sh --release` 产出 `dist/artex-<版本>-<系统>-<架构>.zip` 与 `dist/SHA256SUMS`。本次 `v0.3.20-huocai.2` 的五个 zip 在 Kali Linux 上使用 Go 1.26.11 交叉编译生成并逐一确认 ELF/Mach-O/PE 格式与校验值。
+`build.sh --release` 产出 `dist/artex-<版本>-<系统>-<架构>.zip` 与 `dist/SHA256SUMS`。本次 `v0.3.21` 的五个 zip 在 Kali Linux 上使用 Go 1.26.11 交叉编译生成并逐一确认 ELF/Mach-O/PE 格式与校验值。
 
 如需本地运行测试：
 
@@ -365,7 +365,7 @@ server {
 - **Windows 脚本无法加载**：确认是 Windows 10/11 x64 与自带 Windows PowerShell；不要用 32 位 PowerShell 在 32 位进程下运行 `get.ps1`。`get.cmd` 会显示失败信息并暂停。
 - **macOS Gatekeeper 提示未验证开发者**：本版二进制未做 Apple 公证，按系统提示允许或自行从源码构建并签名。
 - **安装器更新后没有重启**：这是默认策略；设置 `ARTEX_RESTART=1` 再运行，或手动停止旧进程后重新运行安装器/启动脚本。
-- **应用内检查更新显示上游或无更新**：`v0.3.20-huocai.1` 的更新检查仍有旧发布源且不能比较带 `-huocai.N` 后缀的版本，无法通过旧版自身修复；请重新运行一键安装器升级到包含修复的 `v0.3.20-huocai.2` 或更高版本。修复后检查与下载均指向 `huocai250/ARTEX-Pro`，其中原生安装版本可用页面一键更新；Kali Docker 部署请用新 tar 重建镜像。
+- **应用内检查更新显示上游或无更新**：旧 `v0.3.20-huocai.N` 修订版已被新版本规则取代，无法被新版自动比较或自更新覆盖；请重新运行一键安装器覆盖安装 `v0.3.21` 或后续正式/测试版本。新版检查与下载均指向 `huocai250/ARTEX-Pro`，仅接受 `X.Y.Z` 与 `X.Y.Z-rc.N`；原生安装版本可用页面一键更新，Kali Docker 部署请用新 tar 重建镜像。
 
 ---
 
@@ -397,7 +397,7 @@ ARTEX-Pro 是 LLM 多 Agent 驱动的自主渗透系统：Go 单体后端（内�
 
 本地与 Kali 实测范围（2026-12-17 至 2026-12-18）：
 
-- **Linux x64 `get.sh`**：在 Kali 上完成 Release 下载、SHA-256 校验、解压安装、随机生成 `config.json`（0600）、自动启动本地 PostgreSQL 容器、健康检查 `{"ok":true,"service":"artex","version":"0.3.20-huocai.2"}`；已验证二次运行保留配置并启动。
+- **Linux x64 `get.sh`**：在 Kali 上完成 Release 下载、SHA-256 校验、解压安装、随机生成 `config.json`（0600）、自动启动本地 PostgreSQL 容器、健康检查 `{"ok":true,"service":"artex","version":"0.3.21"}`；已验证二次运行保留配置并启动。
 - **Windows x64 `get.ps1`**：在 Windows PowerShell 5.1 解析通过，并在本地 HTTP Release 镜像上实测下载、校验、解压、`ARTEX_NO_START=1` 与外部 DSN 分支；未在自动化环境中启动 Docker Desktop 执行完整数据库容器路径，原生 `artex.exe` 已确认可运行。`get.cmd` 为包装脚本，未做双击交互自动化测试。
 - **macOS / Linux arm64 原生包**：已在 Kali 上交叉编译并确认 Mach-O/ELF 目标架构正确并生成校验值；本环境没有 macOS 与 arm64 实机，未执行运行时测试。
 - **容器工具链**：`Dockerfile.kali` 在 Kali 上实际构建成功；容器内确认 OpenJDK 17、ZAP 2.17 + MCP 0.5.0、sqlmap、ffuf、nuclei 可运行，ARTEX 启动日志显示发现 17 个 ZAP MCP 工具；曾对本地 `/api/health` 执行 ffuf/sqlmap 冒烟请求。未在无网络干净环境重跑 `install-kali.sh` 的首次联网依赖安装全流程。

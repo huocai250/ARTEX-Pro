@@ -581,7 +581,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，
 		// worker 只做单条意图的执行与写回）：list_facts / list_companies / list_worker_traces。
 	}
-	tools = append(tools, t.wafw00fProbe())
+	tools = append(tools, t.wafw00fProbe(), t.browserXSSVerify(), t.wafPayloadVariants())
 	return tools
 }
 

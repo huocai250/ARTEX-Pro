@@ -33,7 +33,7 @@ ARTEX-Pro 修改版一键安装器（Linux / macOS）
 ~/.artex-pro，使用 Docker 启动本地 PostgreSQL，再启动 ARTEX-Pro。
 
 常用环境变量：
-  ARTEX_VERSION=v0.3.20-huocai.1   指定 Release 标签（默认取 latest）
+  ARTEX_VERSION=v0.3.21           指定 Release 标签（默认取 latest，正式版 X.Y.Z / 测试版 X.Y.Z-rc.N）
   ARTEX_HOME="$HOME/.artex-pro"    安装目录，升级保留其中的 config.json 与 data/
   ARTEX_BIND=0.0.0.0               HTTP 监听地址（默认仅 127.0.0.1）
   ARTEX_HTTP_PORT=8787             Web/API 端口
@@ -99,6 +99,9 @@ if [ -z "$VERSION" ]; then
   latest_json="$(curl -fsSL --connect-timeout 20 --max-time 60 -H 'Accept: application/vnd.github+json' -H 'User-Agent: artex-pro-installer' "$latest_api")" || die "无法查询 Release，请检查网络或使用 ARTEX_VERSION 指定版本"
   VERSION="$(printf '%s' "$latest_json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   [ -n "$VERSION" ] || die "无法解析最新 Release 标签"
+fi
+if ! [[ "$VERSION" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+  die "版本标签 ${VERSION} 不符合规则：正式版 X.Y.Z，测试版 X.Y.Z-rc.N（N 为正整数）"
 fi
 version="${VERSION#v}"
 asset="artex-${version}-${os}-${arch}.zip"

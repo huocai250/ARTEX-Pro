@@ -45,6 +45,14 @@ jobs:
           cache-dependency-path: go.sum
       - run: go test -p 1 ./...
       - run: go vet ./...
+      - name: Validate release version format
+        shell: bash
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::VERSION 不符合规则：正式版 X.Y.Z，测试版 X.Y.Z-rc.N（N 为正整数）"
+            exit 1
+          fi
 
   docker-wafw00f:
     name: wafw00f runtime image

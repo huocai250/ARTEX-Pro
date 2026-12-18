@@ -258,7 +258,7 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	if !comparable {
 		// 开发构建（dev / git describe 带后缀）没有可比较的版本号。放行只会
 		// 用正式版覆盖掉本地正在调试的二进制，所以直接不给更新。
-		out["reason"] = fmt.Sprintf("当前版本 %q 不是正式发布版本，已禁用一键更新", current)
+		out["reason"] = fmt.Sprintf("当前版本 %q 不符合 ARTEX-Pro 正式版 X.Y.Z 或测试版 X.Y.Z-rc.N 规则，已禁用一键更新", current)
 	}
 	writeJSON(w, 200, out)
 }
@@ -279,7 +279,7 @@ func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
 	}
 	cmp, comparable := selfupdate.CompareVersions(current, rel.TagName)
 	if !comparable {
-		writeErr(w, 400, fmt.Sprintf("当前版本 %q 不是正式发布版本，已禁用一键更新", current))
+		writeErr(w, 400, fmt.Sprintf("当前版本 %q 不符合 ARTEX-Pro 正式版 X.Y.Z 或测试版 X.Y.Z-rc.N 规则，已禁用一键更新", current))
 		return
 	}
 	if cmp >= 0 {

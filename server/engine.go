@@ -137,6 +137,9 @@ type Engine struct {
 	steerBox map[int64][]string
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
+	// coverageGates taskID -> *int, bounded auto-continuation rounds used to avoid
+	// ending a task while most in-scope assets have never been tested.
+	coverageGates sync.Map
 
 	// 任务级超时(见 docs/任务级超时与收尾设计.md):
 	settling     sync.Map // taskID -> bool, 任务已进入收尾时序(停止派/领新意图)
@@ -947,6 +950,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 				if e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
 					return
 				}
+				if e.tryCoverageGate(t) {
+					return
+				}
 				// frontier 抽干且无在跑意图 → 收尾。用 Guarded 版做 CAS，避免踩到并发的
 				// pause/delete/超时收尾的状态转换。
 				if won, err := e.m.SetTaskStatusGuarded(t.ID, "done"); err != nil {
@@ -993,6 +999,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		case met:
 			if err != nil || ectx.Err() != nil || e.IsPaused(t.ID) || e.IsDeleting(t.ID) {
 				log.Printf("[planner] task %s 已暂停或取消，忽略本轮目标达成结果", t.ID)
+				return
+			}
+			if e.tryCoverageGate(t) {
+				log.Printf("[planner] task %s 目标达成但覆盖度不足，继续补测", t.ID)
 				return
 			}
 			log.Printf("[planner] task %s 判定目标达成: %s", t.ID, reason)

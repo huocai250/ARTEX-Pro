@@ -451,6 +451,13 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
 			log.Printf("[proxy] 全局代理 %q 无效，已忽略: %v", m.globalProxy, err)
 		}
+		if pool := strings.TrimSpace(os.Getenv("ARTEX_WAF_EGRESS_POOL")); pool != "" {
+			if err := m.traffic.SetUpstreamProxyPool(pool); err != nil {
+				log.Printf("[proxy] ARTEX_WAF_EGRESS_POOL 无效，已忽略: %v", err)
+			} else {
+				log.Printf("[proxy] 已启用 WAF 出口代理池（%d 个），封禁时自动轮换", len(strings.Split(pool, ",")))
+			}
+		}
 	}
 	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
 	// Reconcile the seeded browser MCP with the persisted capture state, so a

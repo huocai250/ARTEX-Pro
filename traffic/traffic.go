@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -174,6 +175,14 @@ type Traffic struct {
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
 	upstream atomic.Pointer[url.URL]
+	// waf tracks per-host throttle state so a blocked worker backs off instead
+	// of hammering the defense with the same payload.
+	waf *WAFGuard
+	// upstreamPool optionally holds several egress proxies. On a WAF-blocked
+	// response the sink rotates to the next one, so a single burned exit does
+	// not strand the whole task.
+	upstreamPool   atomic.Pointer[[]*url.URL]
+	upstreamCursor atomic.Uint64
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -204,7 +213,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	// ARM64, while retaining enough connections for archive transactions.
 	db.SetMaxOpenConns(maxTrafficDBConnections)
 	db.SetMaxIdleConns(maxTrafficDBConnections)
-	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{})}
+	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), waf: newWAFGuard()}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -309,6 +318,29 @@ func hostOnly(hostport string) string {
 	return hostport
 }
 
+var wafUserAgents = []string{
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15",
+	"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+	"Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+}
+
+// randomWAFUserAgent picks a browser-like UA that differs from the current
+// request's UA, so a blocked curl/python fingerprint does not keep repeating.
+func randomWAFUserAgent(exclude string) string {
+	start := rand.IntN(len(wafUserAgents))
+	for i := range wafUserAgents {
+		candidate := wafUserAgents[(start+i)%len(wafUserAgents)]
+		if candidate != exclude {
+			return candidate
+		}
+	}
+	return wafUserAgents[start]
+}
+
 // ProxyAddr returns the address workers should set as HTTP(S)_PROXY. A bare
 // ":port" means "bind all interfaces" (legacy default), so map it to loopback.
 func (t *Traffic) ProxyAddr() string {
@@ -326,6 +358,7 @@ func (t *Traffic) ProxyAddr() string {
 func (t *Traffic) SetUpstreamProxy(raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		t.upstream.Store(nil)
+		t.upstreamPool.Store(nil)
 		return nil
 	}
 	u, err := ValidateProxyURL(raw)
@@ -333,7 +366,43 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 		return err
 	}
 	t.upstream.Store(u)
+	t.upstreamPool.Store(nil)
 	return nil
+}
+
+// SetUpstreamProxyPool configures comma-separated egress proxies for automatic
+// rotation after WAF throttling. The first valid entry becomes active; calls
+// via SetUpstreamProxy remain single-egress and clear any previous pool.
+func (t *Traffic) SetUpstreamProxyPool(rawList string) error {
+	parts := strings.Split(rawList, ",")
+	pool := make([]*url.URL, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part) == "" {
+			continue
+		}
+		u, err := ValidateProxyURL(part)
+		if err != nil {
+			return err
+		}
+		pool = append(pool, u)
+	}
+	if len(pool) == 0 {
+		return nil
+	}
+	t.upstreamPool.Store(&pool)
+	t.upstream.Store(pool[0])
+	t.upstreamCursor.Store(0)
+	return nil
+}
+
+func (t *Traffic) rotateUpstreamOnWAF() {
+	pool := t.upstreamPool.Load()
+	if pool == nil || len(*pool) < 2 {
+		return
+	}
+	idx := (t.upstreamCursor.Add(1)) % uint64(len(*pool))
+	t.upstream.Store((*pool)[idx])
+	log.Printf("[traffic] 上游返回 WAF 封禁，自动切换出口代理 %d/%d", idx+1, len(*pool))
 }
 
 // ValidateProxyURL parses and checks a proxy URL (http/https/socks5, optional
@@ -398,9 +467,29 @@ type sink struct {
 	t *Traffic
 }
 
+func (s *sink) Request(f *mproxy.Flow) {
+	if f == nil || f.Request == nil || f.Request.URL == nil {
+		return
+	}
+	host := f.Request.URL.Hostname()
+	s.t.waf.Wait(host)
+	if s.t.waf.IsBlocked(host) {
+		if f.Request.Header == nil {
+			f.Request.Header = make(http.Header)
+		}
+		f.Request.Header.Set("User-Agent", randomWAFUserAgent(f.Request.Header.Get("User-Agent")))
+	}
+}
+
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
 		return
+	}
+	if f.Request.URL != nil {
+		state := s.t.waf.Observe(f.Request.URL.Hostname(), f.Response.StatusCode, string(f.Response.Body), f.Response.Header.Get("Content-Type"))
+		if state.Blocked {
+			s.t.rotateUpstreamOnWAF()
+		}
 	}
 	s.t.record(f)
 }
@@ -2123,7 +2212,32 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob}
+	wafState := actool.Build(actool.Spec{
+		Name:        "traffic_waf_state",
+		Description: "查询各主机的 WAF 自适应退避状态。blocked=true 表示最近命中 WAF 限流/封禁，代理会自动按 cooldown 退避；此时不要把目标标为 exhausted，应等待冷却、降低并发/速率、更换出口或调整 payload 后再验证；收到正常 2xx/3xx 后状态自动清除。",
+		Schema:      map[string]any{"type": "object", "properties": map[string]any{"host": map[string]any{"type": "string", "description": "可选：只查看指定主机"}}},
+		ReadOnly:    ro,
+		Permissions: allow,
+		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			var a struct{ Host string }
+			_ = json.Unmarshal(in, &a)
+			states := t.waf.States()
+			if strings.TrimSpace(a.Host) != "" {
+				want := strings.ToLower(strings.TrimSpace(a.Host))
+				filtered := make([]WAFState, 0, len(states))
+				for _, st := range states {
+					if st.Host == want {
+						filtered = append(filtered, st)
+					}
+				}
+				states = filtered
+			}
+			b, _ := json.Marshal(states)
+			return actool.Text(string(b)), nil
+		},
+	})
+
+	return []actool.CoreTool{search, get, blob, wafState}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要构建并发布的标签，例如 v0.3.20-huocai.1"
+        description: "要构建并发布的标签：正式版 vX.Y.Z，测试版 vX.Y.Z-rc.N（N 为正整数）"
         required: true
         type: string
 
@@ -11,8 +11,41 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Validate tag and VERSION
+        id: version
+        shell: bash
+        env:
+          ARTEX_TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$ARTEX_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
+            echo "::error::版本标签 ${ARTEX_TAG} 不符合规则：正式版 X.Y.Z，测试版 X.Y.Z-rc.N（N 为正整数）"
+            exit 1
+          fi
+          version="${ARTEX_TAG#v}"
+          file_version="$(tr -d '[:space:]' < VERSION)"
+          if [ "$version" != "$file_version" ]; then
+            echo "::error::标签版本 ${version} 与 VERSION 文件 ${file_version} 不一致"
+            exit 1
+          fi
+          prerelease=false
+          case "$version" in
+            *-rc.*) prerelease=true ;;
+          esac
+          echo "name=ARTEX-Pro ${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+
   # ① 前端静态导出（一次），产物给交叉编译各平台复用
   frontend:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +115,7 @@ jobs:
 
   # ③ 汇总所有 zip → 创建 GitHub Release
   release:
-    needs: binaries
+    needs: [validate, binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,7 +130,9 @@ jobs:
         run: sha256sum *.zip > SHA256SUMS
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
+          name: ${{ needs.validate.outputs.name }}
           tag_name: ${{ inputs.tag }}
+          prerelease: ${{ needs.validate.outputs.prerelease == 'true' }}
           files: |
             dist/*.zip
             dist/SHA256SUMS

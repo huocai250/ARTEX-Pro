@@ -4,10 +4,25 @@
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-18
+
 ### 新增
 
 - 任务详情的「测试资产」新增只读「搜索候选」视图。证据有变化时显示「待复核」和上次评估依据。
 - 已登记资产的人工核验可显示供应商返回的产品指纹，包括 FOFA 图标哈希、ZoomEye 图标 MD5、Shodan 公网 IP 指纹和 360 Quake 服务字段。
+- 完成任务前的覆盖度巡检：目标全部达成或前沿为空但覆盖度不足时，自动生成有上限的补测目标与高优先级意图，达到轮数上限后保留覆盖不足提示。
+- WAF 封禁后的自适应退避：按主机识别 420、429 与带 WAF 特征的 403、406、503，执行带抖动的指数退避与逐主机预约时隙，支持出口代理轮换和退避期间 User-Agent 轮换；新增 `traffic_waf_state` 和 `waf_payload_variants`。
+- `add_finding` 成功后按漏洞类型自动生成 1～2 条去重的 `finding_followup` 意图，并通过 `followup_intents` 返回，用于继续验证影响范围或补齐证据。
+- 新增 `browser_xss_verify` 工具，驱动本机 Chromium、Chrome 或 Edge 无头浏览器验证 XSS 执行并返回 DOM 摘要、请求列表与执行证据；可通过 `ARTEX_BROWSER_PATH` 指定浏览器。
+- Worker 工具响应中的域名、URL、IP、内部地址与子域自动发现后写入资产、纳入当前任务并生成资产探测意图，过滤公共基础设施与常见静态资源并按运行时去重。
+- 任务内新建 finding 且未手工传入 `traffic_refs` 时，按「Agent 自动绑定流量」设置（新部署默认开启）自动准备并匹配流量证据与可定位的安全引文；关闭设置可恢复纯手工绑定。
+
+### 调整
+
+- 版本格式统一为正式版 `ARTEX-Pro X.Y.Z`（Git 标签 `vX.Y.Z`）与测试版 `ARTEX-Pro X.Y.Z-rc.N`（标签 `vX.Y.Z-rc.N`，`rc` 小写，`N` 为正整数）；同一主版本内按 `rc.N < X.Y.Z` 排序，旧 `-huocai.N` 后缀不再接受。
+- 应用内检查更新查询最新正式 Release 并忽略预发布版本；不符合正式/测试版规则的当前版本禁用一键更新并显示明确原因；更新卡片与版本说明同步新规则。
+- `get.sh`、`get.ps1` 与 `build.sh` 增加统一版本校验，`get.sh` 同时修复以 `--version` 等参数后跟值时的参数解析；发布工作流在编译前校验标签格式、`VERSION` 一致性与名称/预发布标志。
+- 版本更新为 `0.3.21`，并同步 Release 产物名、Kali 一键包名（`artex-pro-kali-oneclick-0.3.21.tar.gz`）、更新日志与安装文档。
 
 ## [0.3.20-huocai.1] - 2026-12-18
 
@@ -985,6 +1000,7 @@
 - [@Autumn-27](https://github.com/Autumn-27)
 - [@neouks](https://github.com/neouks)
 
-[Unreleased]: https://github.com/huocai250/ARTEX-Pro/compare/v0.3.20-huocai.1...main
+[Unreleased]: https://github.com/huocai250/ARTEX-Pro/compare/v0.3.21...main
+[0.3.21]: https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.21
 [0.3.20-huocai.1]: https://github.com/huocai250/ARTEX-Pro/releases/tag/v0.3.20-huocai.1
 [0.3.20]: https://github.com/wpsec/ARTEX-Pro/releases/tag/v0.3.20

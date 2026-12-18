@@ -20,7 +20,9 @@ import (
 )
 
 func (s *Server) evidenceStore() *evidence.Store {
-	return evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	store := evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+	store.AutoMatch = func() bool { return s.m.pg.GetBool(settingAgentTrafficBinding, true) }
+	return store
 }
 
 // Add only new optional properties; preserve edited descriptions, existing

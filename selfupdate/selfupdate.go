@@ -112,11 +112,11 @@ func cleanStaged(p Paths) {
 	_ = os.Remove(p.Sum)
 }
 
-// version 是本修改版可发布的版本号：三段数字基底，可选 -huocai.N 修订号。
+// version 是 ARTEX-Pro 可发布的版本号：正式版 X.Y.Z，测试版 X.Y.Z-rc.N。
 type version struct {
-	core    [3]int
-	fork    int
-	hasFork bool
+	core [3]int
+	rc   int
+	isRC bool
 }
 
 // CompareVersions 比较两个版本号，返回 -1/0/1（a< b / a==b / a>b）。
@@ -124,9 +124,9 @@ type version struct {
 // git describe 产出的 "0.3.7-2-gabc1234-dirty"），此时调用方应禁用一键更新，
 // 否则会把开发中的构建"升级"成正式版、覆盖掉未提交的改动。
 //
-// 自有发行版允许 v0.3.20-huocai.N：先比较数字基底，同一基底下纯数字版本
-// 视为基础版，-huocai.N 是维护者的补丁修订，因此比基础版新；修订号按数字
-// 比较。其它任意后缀仍视为开发构建，避免误覆盖未提交的构建。
+// ARTEX-Pro 正式版为 X.Y.Z，测试版为 X.Y.Z-rc.N（N 为正整数，可带 v 前缀）。
+// 先比较三段数字；同一版本基底内 rc.N 低于正式版，不同 rc 按 N 的数字值比较。
+// 旧 -huocai.N 修订号及其它任意后缀均视为不可比较，避免误覆盖开发构建。
 func CompareVersions(a, b string) (int, bool) {
 	av, aok := parseVersion(a)
 	bv, bok := parseVersion(b)
@@ -141,14 +141,14 @@ func CompareVersions(a, b string) (int, bool) {
 			return 1, true
 		}
 	}
-	if av.hasFork != bv.hasFork {
-		if av.hasFork {
-			return 1, true
+	if av.isRC != bv.isRC {
+		if av.isRC {
+			return -1, true
 		}
-		return -1, true
+		return 1, true
 	}
-	if av.hasFork && av.fork != bv.fork {
-		if av.fork < bv.fork {
+	if av.isRC && av.rc != bv.rc {
+		if av.rc < bv.rc {
 			return -1, true
 		}
 		return 1, true
@@ -156,7 +156,7 @@ func CompareVersions(a, b string) (int, bool) {
 	return 0, true
 }
 
-// parseVersion 解析 "v0.3.7"、"0.3.7-huocai.2" 形式的版本号。
+// parseVersion 解析 "v0.3.7"、"0.3.21-rc.2" 形式的版本号。
 func parseVersion(s string) (version, bool) {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "v")
@@ -169,15 +169,15 @@ func parseVersion(s string) (version, bool) {
 	if idx := strings.IndexByte(s, '-'); idx >= 0 {
 		coreStr = s[:idx]
 		tag, numStr, ok := strings.Cut(s[idx+1:], ".")
-		if !ok || tag != "huocai" || strings.Contains(numStr, ".") {
+		if !ok || tag != "rc" || strings.ContainsAny(numStr, "-.") {
 			return version{}, false
 		}
-		n, ok := parseNonNegativeInt(numStr)
+		n, ok := parsePositiveInt(numStr)
 		if !ok {
 			return version{}, false
 		}
-		out.fork = n
-		out.hasFork = true
+		out.rc = n
+		out.isRC = true
 	}
 
 	parts := strings.Split(coreStr, ".")
@@ -192,6 +192,13 @@ func parseVersion(s string) (version, bool) {
 		out.core[i] = n
 	}
 	return out, true
+}
+
+func parsePositiveInt(s string) (int, bool) {
+	if s == "" || s[0] < '1' || s[0] > '9' {
+		return 0, false
+	}
+	return parseNonNegativeInt(s)
 }
 
 func parseNonNegativeInt(s string) (int, bool) {

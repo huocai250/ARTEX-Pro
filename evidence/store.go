@@ -24,6 +24,10 @@ type Store struct {
 	DB      *db.DB
 	Traffic *traffic.Traffic
 	Dir     string
+	// AutoMatch gates URL/path/host recovery when a finding arrives without
+	// explicit traffic refs. Server wiring toggles this with the existing
+	// "Agent 自动绑定流量" setting so turning it off stays authoritative.
+	AutoMatch func() bool
 }
 
 func New(pg *db.DB, tr *traffic.Traffic, dir string) *Store {
@@ -184,6 +188,12 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 		if err := db.LockTaskEvidenceTx(tx, in.TaskID); err != nil {
 			return err
 		}
+		// Workers often describe the proof URL/path in evidence instead of
+		// passing traffic_id. Recover only explicit matches from captured
+		// traffic so the transcript and response snapshots are saved too.
+		if len(refs) == 0 && s.AutoMatch != nil && s.AutoMatch() {
+			refs = s.autoMatchRefs(ctx, in)
+		}
 		prepared, err := s.prepare(ctx, refs)
 		if err != nil {
 			return err
@@ -191,6 +201,9 @@ func (s *Store) Record(ctx context.Context, in db.RecordFindingInput, refs []db.
 		bindings := make([]db.FindingTrafficBinding, 0, len(prepared))
 		for i, item := range prepared {
 			bindings = append(bindings, db.FindingTrafficBinding{SnapshotID: item.Snapshot.ID, Role: item.Ref.Role, Position: i, Snapshot: item.Snapshot})
+		}
+		if len(prepared) > 0 {
+			in.EvidenceQuotes = s.autoQuotes(ctx, in, prepared)
 		}
 		in.EvidenceQuotes, in.EvidenceCheckStatus, in.EvidenceCheckNote = s.checkEvidenceQuotes(ctx, in.EvidenceQuotes, bindings)
 		out, err = db.RecordFindingTx(ctx, tx, in, prepared)
