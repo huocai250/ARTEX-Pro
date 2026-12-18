@@ -99,6 +99,7 @@ func TestDeliveryReportScenarioCorpus(t *testing.T) {
 			if err := validateDeliveryReportTemplate(string(content), scenario.Facts.CVSSVector); err != nil {
 				t.Fatalf("human reference does not satisfy the production save contract: %v", err)
 			}
+			normalized := strings.ReplaceAll(string(content), "\r\n", "\n")
 			if len(scenario.Evidence) == 0 {
 				t.Fatal("scenario evidence is empty")
 			}
@@ -108,15 +109,15 @@ func TestDeliveryReportScenarioCorpus(t *testing.T) {
 					t.Fatalf("evidence id, purpose, or source is missing or duplicated: %q", item.ID)
 				}
 				ids[item.ID] = true
-				if regexp.MustCompile(`\b` + regexp.QuoteMeta(item.ID) + `\b`).Match(content) {
+				if regexp.MustCompile(`\b` + regexp.QuoteMeta(item.ID) + `\b`).MatchString(normalized) {
 					t.Errorf("reference leaks internal evidence id %s instead of a descriptive name", item.ID)
 				}
-				if !strings.Contains(string(content), "**"+item.Purpose+"**\n") {
+				if !strings.Contains(normalized, "**"+item.Purpose+"**\n") {
 					t.Errorf("reference cannot locate material by its descriptive name %q", item.Purpose)
 				}
 				containsMaterial := func(material string) {
 					t.Helper()
-					if material != "" && !strings.Contains(string(content), strings.TrimSpace(strings.ReplaceAll(material, "\r\n", "\n"))) {
+					if material != "" && !strings.Contains(normalized, strings.TrimSpace(strings.ReplaceAll(material, "\r\n", "\n"))) {
 						t.Errorf("reference omitted original material for %s", item.ID)
 					}
 				}

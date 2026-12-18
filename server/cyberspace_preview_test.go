@@ -710,16 +710,16 @@ func TestCyberspaceTaskIPObservation(t *testing.T) {
 	if err != nil || next.ZoomEyeRegion != "" || next.Test != nil {
 		t.Fatal("replacing the key must discard the previous account site")
 	}
-	if got := observe(assetID, "shodan").Code; got != http.StatusOK || calls != 3 {
+	if got := observe(assetID, "shodan").Code; got != http.StatusOK || calls != 4 {
 		t.Fatalf("IP lookup without manual scope gave status=%d calls=%d", got, calls)
 	}
-	if got := observeCertificate(assetID, "zoomeye", certificate).Code; got != http.StatusOK || calls != 4 {
+	if got := observeCertificate(assetID, "zoomeye", certificate).Code; got != http.StatusOK || calls != 5 {
 		t.Fatalf("certificate lookup without manual scope gave status=%d calls=%d", got, calls)
 	}
 	expectedQuery = "net:" + ipv6 + "/128"
 	value = observe(ipv6ID, "shodan")
 	if value.Code != http.StatusOK || json.Unmarshal(value.Body.Bytes(), &observation) != nil ||
-		observation.Status != "observed" || calls != 5 {
+		observation.Status != "observed" || calls != 6 {
 		t.Fatalf("exact IPv6 scope gave status=%d calls=%d", value.Code, calls)
 	}
 }

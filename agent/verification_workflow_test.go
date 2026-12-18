@@ -123,6 +123,10 @@ func TestVerificationWorkflowUsesNativeWorkerAndPlanner(t *testing.T) {
 			plannerProvider := &verificationProvider{calls: []verificationCall{{"add_intent", map[string]any{"summary": fmt.Sprintf("独立复核候选 fact %d", candidateID), "parent_ids": []int64{candidateID}, "asset_ids": []int64{assetID}}}}}
 			planner := NewPlanner(plannerProvider, "fixture", t.TempDir(), nil, 0, 8)
 			planner.SetNonStreaming(func() bool { return true })
+			// The scripted provider only serves the planning turn; keep optional
+			// autonomous helpers from consuming its first response.
+			planner.SetAutoSurfaceEnabled(func() bool { return false })
+			planner.SetAutoAdvisorEnabled(func() bool { return false })
 			if _, _, err := planner.Plan(t.Context(), task.ID, as, ts, "evaluate candidate", nil, nil); err != nil || !strings.Contains(plannerProvider.system, "候选漏洞复核") {
 				t.Fatalf("planner err=%v", err)
 			}

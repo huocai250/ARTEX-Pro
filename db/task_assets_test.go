@@ -127,7 +127,7 @@ func TestRegisterTaskAssetScopesCreatesAssetsAndPersistsTextScope(t *testing.T) 
 	rollbackDomain := fmt.Sprintf("rollback-%d.example.test", suffix)
 	_, err = d.Assets().RegisterTaskAssetScopes(task.ID, []ScopeInput{
 		{Kind: "domain", Value: rollbackDomain},
-		{Kind: "cidr", Value: "10.0.0.0/8"},
+		{Kind: "cidr", Value: "10.0.0.0/not-a-prefix"},
 	})
 	if !errors.Is(err, ErrTaskAssetInvalid) {
 		t.Fatalf("invalid CIDR error=%v", err)

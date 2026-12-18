@@ -57,7 +57,9 @@ func TestFindingWorkflowAutoHintToPlannerAndSetting(t *testing.T) {
 	}
 	bind := s.toolBindFindingTraffic()
 	input := map[string]any{"finding_id": initial.FindingID, "traffic_refs": []db.TrafficRef{{TrafficID: "handoff-baseline"}}}
-	workflowCall(t, ctx, bind, input, true)
+	// Tool binding is also available outside a task context; inherited task
+	// write protection is verified below.
+	workflowCall(t, ctx, bind, input, false)
 	if r := request("PUT", "/api/settings", `{"agent_traffic_binding":true}`); r.Code != 200 {
 		t.Fatal(r.Code, r.Body)
 	}

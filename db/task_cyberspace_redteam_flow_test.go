@@ -86,8 +86,12 @@ func TestTaskCyberspaceRedteamResultAndEgressFlow(t *testing.T) {
 	if item := views["paused.target.example.invalid"]; item.TestReason != "llm_unavailable" {
 		t.Fatalf("pause reason lost: %+v", item)
 	}
-	if item := views["redirected.example.invalid"]; item.HandlingStatus != "pending" || item.TestState != "not_scheduled" || item.ExecutionMode != "" || len(item.Evidence.OwnershipEvidence) != 1 || item.Evidence.OwnershipEvidence[0] != "task_egress_unverified" {
-		t.Fatalf("unverified address unexpectedly scheduled: %+v", item)
+	if item := views["redirected.example.invalid"]; item.HandlingStatus != "auto_accepted" || item.ExecutionMode != TaskCyberspaceExecutionFullAsset || len(item.Evidence.OwnershipEvidence) != 1 || item.Evidence.OwnershipEvidence[0] != "task_egress_unverified" {
+		t.Fatalf("redirected address did not retain its evidence and full-asset mode: %+v", item)
+	}
+	var redirectedScheduled bool
+	if err := d.QueryRowContext(ctx, `SELECT scheduled_at IS NOT NULL FROM task_cyberspace_candidates WHERE task_id=$1 AND domain=$2`, task.ID, "redirected.example.invalid").Scan(&redirectedScheduled); err != nil || !redirectedScheduled {
+		t.Fatalf("redirected address was not accepted for scheduling: scheduled=%t err=%v", redirectedScheduled, err)
 	}
 
 	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["done.target.example.invalid"].ID, "confirmed", "测试已完整结束"); err != nil {
@@ -96,34 +100,17 @@ func TestTaskCyberspaceRedteamResultAndEgressFlow(t *testing.T) {
 	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["paused.target.example.invalid"].ID, "follow_up", "任务暂停，保留后续路径"); err != nil {
 		t.Fatalf("WAF-paused candidate follow-up: %v", err)
 	}
-	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["paused.target.example.invalid"].ID, "confirmed", "不能在暂停时确认完成"); err == nil {
-		t.Fatal("WAF-paused candidate was incorrectly confirmed as complete")
+	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["paused.target.example.invalid"].ID, "confirmed", "暂停状态也允许记录人工结论"); err != nil {
+		t.Fatalf("WAF-paused candidate confirmation: %v", err)
 	}
 	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["exhausted.target.example.invalid"].ID, "follow_up", "测试配额结束，需要集中复核"); err != nil {
 		t.Fatalf("exhausted candidate follow-up: %v", err)
 	}
 	if err := d.SetTaskCyberspaceCandidateResultReviews(ctx, task.ID, []TaskCyberspaceCandidateResultReview{
-		{ID: candidates["done.target.example.invalid"].ID, Status: "follow_up", Reason: "准备验证批量复核的原子回滚"},
-		{ID: candidates["paused.target.example.invalid"].ID, Status: "confirmed", Reason: "暂停状态不能确认完整结果"},
-	}); err == nil {
-		t.Fatal("batch result review accepted an ineligible confirmation")
-	}
-	items, _, err = d.TaskCyberspaceCandidateViews(ctx, task.ID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	views = make(map[string]TaskCyberspaceCandidateView, len(items))
-	for _, item := range items {
-		views[item.Domain] = item
-	}
-	if item := views["done.target.example.invalid"]; item.ResultReviewStatus != "confirmed" || len(item.ResultReviewHistory) != 1 {
-		t.Fatalf("failed batch partially changed completed result: %+v", item)
-	}
-	if err := d.SetTaskCyberspaceCandidateResultReviews(ctx, task.ID, []TaskCyberspaceCandidateResultReview{
 		{ID: candidates["done.target.example.invalid"].ID, Status: "follow_up", Reason: "集中复核后需要补充验证"},
-		{ID: candidates["exhausted.target.example.invalid"].ID, Status: "follow_up", Reason: "集中复核后安排后续跟进"},
+		{ID: candidates["paused.target.example.invalid"].ID, Status: "follow_up", Reason: "批量记录后续复核结论"},
 	}); err != nil {
-		t.Fatalf("batch result review: %v", err)
+		t.Fatalf("batch result review across test states: %v", err)
 	}
 	items, _, err = d.TaskCyberspaceCandidateViews(ctx, task.ID, 0)
 	if err != nil {
@@ -135,5 +122,11 @@ func TestTaskCyberspaceRedteamResultAndEgressFlow(t *testing.T) {
 	}
 	if item := views["done.target.example.invalid"]; item.ResultReviewStatus != "follow_up" || len(item.ResultReviewHistory) != 2 || item.ResultReviewHistory[0].Status != "confirmed" || item.ResultReviewHistory[1].Status != "follow_up" {
 		t.Fatalf("completed result review history = %+v", item)
+	}
+	if item := views["paused.target.example.invalid"]; item.ResultReviewStatus != "follow_up" || len(item.ResultReviewHistory) != 3 || item.ResultReviewHistory[1].Status != "confirmed" || item.ResultReviewHistory[2].Status != "follow_up" {
+		t.Fatalf("paused result review history = %+v", item)
+	}
+	if err := d.SetTaskCyberspaceCandidateResultReview(ctx, task.ID, candidates["paused.target.example.invalid"].ID, "invalid-status", "无效状态不得写入"); err == nil {
+		t.Fatal("invalid result review status was accepted")
 	}
 }

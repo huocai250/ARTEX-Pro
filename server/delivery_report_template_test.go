@@ -264,60 +264,47 @@ func TestReporterTemplateUpgradeRecognizesDefaultsAndPreservesEdits(t *testing.T
 	if reporterPromptNeedsTemplateUpgrade("previous v19 stock prompt\n用户自定义要求。") {
 		t.Fatal("an edited v19 prompt must not be migrated over")
 	}
-	previous, err := os.ReadFile("testdata/reporter-default-v3.txt")
-	if err != nil {
-		t.Fatal(err)
+	readStock := func(name string) string {
+		t.Helper()
+		content, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(content), "\r\n", "\n")
 	}
-	if !reporterPromptNeedsTemplateUpgrade(string(previous)) {
+	previous := readStock("testdata/reporter-default-v3.txt")
+	if !reporterPromptNeedsTemplateUpgrade(previous) {
 		t.Fatal("previous stock default would not receive the fixed template")
 	}
-	attackChainOnly := strings.Replace(string(previous), "- 请求与响应证据：", "- 攻击链路：交付报告必须单独使用 Markdown 二级标题“攻击链路”，说明从利用前提到已证实影响的实际过程，按发生顺序写出每一步的请求或操作、系统响应及对应证据。只连接证据支持的步骤；未验证或缺失的环节明确标出，不用箭头缩写，也不把推测写成事实。\n- 请求与响应证据：", 1)
+	attackChainOnly := strings.Replace(previous, "- 请求与响应证据：", "- 攻击链路：交付报告必须单独使用 Markdown 二级标题“攻击链路”，说明从利用前提到已证实影响的实际过程，按发生顺序写出每一步的请求或操作、系统响应及对应证据。只连接证据支持的步骤；未验证或缺失的环节明确标出，不用箭头缩写，也不把推测写成事实。\n- 请求与响应证据：", 1)
 	if !reporterPromptNeedsTemplateUpgrade(attackChainOnly) {
 		t.Fatal("attack-chain-only stock default would not receive the fixed template")
 	}
-	latestPrevious, err := os.ReadFile("testdata/reporter-default-v4.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reporterPromptNeedsTemplateUpgrade(string(latestPrevious)) {
+	latestPrevious := readStock("testdata/reporter-default-v4.txt")
+	if !reporterPromptNeedsTemplateUpgrade(latestPrevious) {
 		t.Fatal("previous stock tree-template default would not receive the concise delivery rules")
 	}
-	previousV9, err := os.ReadFile("testdata/reporter-default-v9.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reporterPromptNeedsTemplateUpgrade(string(previousV9)) {
+	previousV9 := readStock("testdata/reporter-default-v9.txt")
+	if !reporterPromptNeedsTemplateUpgrade(previousV9) {
 		t.Fatal("previous v9 stock default would not receive the simplified writing rules")
 	}
-	previousV10, err := os.ReadFile("testdata/reporter-default-v10.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reporterPromptNeedsTemplateUpgrade(string(previousV10)) {
+	previousV10 := readStock("testdata/reporter-default-v10.txt")
+	if !reporterPromptNeedsTemplateUpgrade(previousV10) {
 		t.Fatal("previous v10 stock default would not receive the stricter evidence boundaries")
 	}
-	previousV11, err := os.ReadFile("testdata/reporter-default-v11.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reporterPromptNeedsTemplateUpgrade(string(previousV11)) {
+	previousV11 := readStock("testdata/reporter-default-v11.txt")
+	if !reporterPromptNeedsTemplateUpgrade(previousV11) {
 		t.Fatal("previous v11 stock default would not receive concise hard-case examples")
 	}
-	previousV13, err := os.ReadFile("testdata/reporter-default-v13.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reporterPromptNeedsTemplateUpgrade(string(previousV13)) {
+	previousV13 := readStock("testdata/reporter-default-v13.txt")
+	if !reporterPromptNeedsTemplateUpgrade(previousV13) {
 		t.Fatal("previous v13 stock default would not receive the current evidence rules")
 	}
-	previousV14, err := os.ReadFile("testdata/reporter-default-v14.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reporterPromptNeedsTemplateUpgrade(string(previousV14)) {
+	previousV14 := readStock("testdata/reporter-default-v14.txt")
+	if !reporterPromptNeedsTemplateUpgrade(previousV14) {
 		t.Fatal("previous v14 stock default would not receive the current concise rules")
 	}
-	for _, customized := range []string{string(previous) + "\n用户自定义要求。", string(latestPrevious) + "\n用户自定义要求。", string(previousV9) + "\n用户自定义要求。", string(previousV10) + "\n用户自定义要求。", string(previousV11) + "\n用户自定义要求。", string(previousV13) + "\n用户自定义要求。", string(previousV14) + "\n用户自定义要求。", "自定义报告模板", agent.ReporterDefaultPrompt} {
+	for _, customized := range []string{previous + "\n用户自定义要求。", latestPrevious + "\n用户自定义要求。", previousV9 + "\n用户自定义要求。", previousV10 + "\n用户自定义要求。", previousV11 + "\n用户自定义要求。", previousV13 + "\n用户自定义要求。", previousV14 + "\n用户自定义要求。", "自定义报告模板", agent.ReporterDefaultPrompt} {
 		if reporterPromptNeedsTemplateUpgrade(customized) {
 			t.Fatal("custom or already current prompt would be replaced")
 		}

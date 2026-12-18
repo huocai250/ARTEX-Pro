@@ -68,7 +68,7 @@
 | macOS Intel / Apple Silicon | `get.sh` 一键安装 | `curl`、`unzip`（或 `python3`）；Docker Desktop/Colima 等可用 Docker，或自备 PostgreSQL |
 | 已有 PostgreSQL，不想用 Docker | 任一原生一键安装器 + `ARTEX_PG_DSN`，或手动解压 Release | 可访问的 PostgreSQL 数据库与账号 |
 | Kali，想开箱使用 ZAP/sqlmap/ffuf/nuclei | Release 中的 `artex-pro-kali-oneclick-0.3.21.tar.gz` | Kali amd64、普通用户 + `sudo`、初始 apt/npm 网络 |
-| 二次开发 / 自定义构建 | 按本文「从源码构建」自行编译 | Go 1.26.11+、Node.js 20+、npm、Docker Compose（构建镜像时） |
+| 二次开发 / 自定义构建 | 按本文「从源码构建」自行编译 | Go 1.26.12+、Node.js 20+、npm、Docker Compose（构建镜像时） |
 
 安装完成后打开 `http://127.0.0.1:8787/setup` 设置管理员密码，再在「LLM 配置」填写模型 API Key。
 
@@ -275,7 +275,7 @@ bash install-kali.sh
 
 ## 六、从源码构建
 
-需要 Go 1.26.11+、Node.js 20+（推荐 22）、npm、Docker（构建容器镜像时需要）。版本号在根目录 [VERSION](VERSION)，本次修改版发行标签为 `v0.3.21`。
+需要 Go 1.26.12+、Node.js 20+（推荐 22）、npm、Docker（构建容器镜像时需要）。版本号在根目录 [VERSION](VERSION)，本次修改版发行标签为 `v0.3.21`。
 
 ```bash
 # 1. 编译前端静态资源并同步给 Go embed

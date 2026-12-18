@@ -177,11 +177,11 @@ func TestCompanyScopeInvalid(t *testing.T) {
 	}
 	defer cleanupCompany(d, id)
 
-	// Explicitly typed TLD-only domains and overly broad CIDRs should be
-	// rejected. Untyped plain text is intentionally classified as a keyword.
+	// Malformed explicitly typed values are still rejected; valid values are
+	// not restricted by domain breadth or CIDR prefix length.
 	inputs := []ScopeInput{
-		{Kind: "domain", Value: "com"},
-		{Kind: "cidr", Value: "1.2.3.4/8"},
+		{Kind: "domain", Value: "not a host"},
+		{Kind: "cidr", Value: "1.2.3.4/not-a-prefix"},
 	}
 	added, _, invalid, _ := cs.AddScopeInputs(id, inputs, "test")
 	if added != 0 {
@@ -263,7 +263,7 @@ func TestUpdateScope(t *testing.T) {
 	// Invalid replacement input must not turn a partial validation response into
 	// a destructive replacement of the existing rules.
 	added, invalid, validationErrors, err := cs.UpdateScopeInputsChecked(id, []ScopeInput{
-		{Kind: "domain", Value: "co.uk"},
+		{Kind: "cidr", Value: "192.0.2.0/33"},
 	}, "invalid replacement")
 	var validationErr *CompanyScopeValidationError
 	if added != 0 || invalid != 1 || len(validationErrors) != 1 || !errors.As(err, &validationErr) {
