@@ -3,7 +3,7 @@
 # 轻量运行镜像：ARTEX 本体 + 高频 Web 测试工具，不含 ZAP/JRE/Playwright。
 # 数据库使用外部 PostgreSQL（通过 ARTEX_PG_DSN 指向），适合已有数据库的部署环境。
 # 构建前需准备 dist/<TARGETARCH>/artex（与主 Dockerfile 相同）。
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 ARG TARGETARCH
 ARG ARTEX_VERSION=dev
 ARG FFUF_VERSION=2.3.0
